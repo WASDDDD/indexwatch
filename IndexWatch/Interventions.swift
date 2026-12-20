@@ -1,0 +1,151 @@
+import Foundation
+import Darwin
+
+struct DirEntry: Identifiable, Equatable, Sendable {
+    let name: String
+    let path: String
+    let isDir: Bool
+    let isLink: Bool
+    let isLinkDir: Bool
+    let size: Int
+    let mtime: Date
+    var id: String { path }
+    var isBackup: Bool { name.contains(Intervention.backupMarker) }
+}
+
+struct ActionResult: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let title: String
+    let ok: Bool
+    let detail: String
+    let time: Date = Date()
+}
+
+/// Manual intervention primitives. Everything runs inside the Library scope granted
+/// through hotd0g, so plain POSIX calls work: lstat / rename / unlink / kill.
+enum Intervention {
+    static let backupMarker = ".indexwatch-bak-"
+
+    private static let stampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f
+    }()
+
+    private static func errText(_ code: Int32) -> String {
+        "errno=\(code)（\(String(cString: strerror(code)))）"
+    }
+
+    // MARK: directory listing
+
+    static func list(_ dir: String) -> [DirEntry] {
+        let r = Shim.dict(hd_list(dir))
+        guard Shim.bool(r, "ok") else { return [] }
+        return Shim.entries(r).compactMap { e in
+            let name = Shim.str(e, "name")
+            let path = Shim.str(e, "path")
+            if name.isEmpty || path.isEmpty { return nil }
+            return DirEntry(
+                name: name,
+                path: path,
+                isDir: Shim.bool(e, "isDir"),
+                isLink: Shim.bool(e, "isLink"),
+                isLinkDir: Shim.bool(e, "linkIsDir"),
+                size: Int(Shim.double(e, "size") ?? 0),
+                mtime: Date(timeIntervalSince1970: Shim.double(e, "mtime") ?? 0)
+            )
+        }
+    }
+
+    // MARK: file mutations
+
+    static func backupName(for path: String) -> String {
+        path + backupMarker + stampFormatter.string(from: Date())
+    }
+
+    static func originalPath(forBackup path: String) -> String? {
+        guard let r = path.range(of: backupMarker, options: .backwards) else { return nil }
+        return String(path[..<r.lowerBound])
+    }
+
+    private static func fileType(_ mode: mode_t) -> mode_t {
+        mode & mode_t(S_IFMT)
+    }
+
+    static func isRegularFile(_ path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return fileType(st.st_mode) == mode_t(S_IFREG)
+    }
+
+    static func isDirectory(_ path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        return fileType(st.st_mode) == mode_t(S_IFDIR)
+    }
+
+    static func exists(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0
+    }
+
+    /// Rename to `<name>.indexwatch-bak-<timestamp>` in the same directory.
+    static func backup(_ path: String) -> (Bool, String) {
+        let newPath = backupName(for: path)
+        if rename(path, newPath) == 0 {
+            return (true, "已重命名为 \((newPath as NSString).lastPathComponent)")
+        }
+        return (false, "重命名失败 \(errText(errno))")
+    }
+
+    static func restore(backupPath: String) -> (Bool, String) {
+        guard let original = originalPath(forBackup: backupPath) else {
+            return (false, "文件名里没有 \(backupMarker) 标记")
+        }
+        if exists(original) {
+            return (false, "原路径已存在，未还原。请先处理 \((original as NSString).lastPathComponent)")
+        }
+        if rename(backupPath, original) == 0 {
+            return (true, "已还原为 \((original as NSString).lastPathComponent)")
+        }
+        return (false, "还原失败 \(errText(errno))")
+    }
+
+    /// Only regular files can be deleted from the app.
+    static func deleteFile(_ path: String) -> (Bool, String) {
+        var st = stat()
+        guard lstat(path, &st) == 0 else {
+            return (false, "文件不存在 \(errText(errno))")
+        }
+        guard fileType(st.st_mode) == mode_t(S_IFREG) else {
+            return (false, "只允许删除普通文件，目录请用“备份改名”")
+        }
+        if unlink(path) == 0 {
+            return (true, "已删除 \((path as NSString).lastPathComponent)")
+        }
+        return (false, "删除失败 \(errText(errno))")
+    }
+
+    // MARK: process
+
+    static func processAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    static func sendSignal(_ pid: Int32, _ sig: Int32) -> (Bool, String) {
+        guard pid > 0 else { return (false, "PID 无效") }
+        if kill(pid, sig) == 0 {
+            return (true, "已向 PID \(pid) 发送信号 \(sig == SIGTERM ? "SIGTERM" : "\(sig)")")
+        }
+        let e = errno
+        if e == EPERM {
+            return (false, "沙盒拒绝了信号（EPERM）。fileindexerd 与 App 不在同一授权域，只能从系统侧重启")
+        }
+        if e == ESRCH {
+            return (false, "进程不存在（ESRCH），可能已经退出")
+        }
+        return (false, "kill 失败 \(errText(e))")
+    }
+}

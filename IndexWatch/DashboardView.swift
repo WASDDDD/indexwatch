@@ -22,7 +22,13 @@ struct MonitorView: View {
             .toolbarBackground(Theme.bg, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        model.togglePaused()
+                    } label: {
+                        Image(systemName: model.isPaused ? "play.fill" : "pause.fill")
+                    }
+                    .disabled(!model.accessReady)
                     Button {
                         Task { await model.pollOnce() }
                     } label: {
@@ -281,7 +287,11 @@ struct HeroBanner: View {
         } else {
             parts.append(model.accessReady ? "等待第一份心跳" : "未接入")
         }
-        parts.append("每 \(Fmt.intervalLabel(model.pollInterval)) 轮询")
+        if model.isPaused {
+            parts.append("轮询已暂停")
+        } else {
+            parts.append("每 \(Fmt.intervalLabel(model.pollInterval)) 轮询")
+        }
         return parts.joined(separator: " · ")
     }
 

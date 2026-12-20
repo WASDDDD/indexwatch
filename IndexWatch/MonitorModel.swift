@@ -160,6 +160,8 @@ final class MonitorModel: ObservableObject {
     @Published var rates = Rates()
     @Published var now = Date()
     @Published var isPolling = false
+    @Published var isPaused = false
+    @Published var lastBackupPath: String? = nil
     @Published var fileExists = true
     @Published var fileMtime: Date? = nil
     @Published var fileSize = 0
@@ -228,7 +230,7 @@ final class MonitorModel: ObservableObject {
             didBootstrapOnce = true
             bootstrap()
         } else if accessReady {
-            if pollTask == nil { startPolling() }
+            if pollTask == nil && !isPaused { startPolling() }
         } else if !bootstrapping {
             bootstrap()
         }
@@ -325,8 +327,18 @@ final class MonitorModel: ObservableObject {
         }
     }
 
-    func select(path: String) {
-        guard path != selectedPath else { return }
+    func selectManual(path raw: String) {
+        var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.hasPrefix("/var/") { p = "/private" + p }
+        guard p.hasPrefix("/") else {
+            lastError = "需要填写以 / 开头的完整路径"
+            return
+        }
+        select(path: p, force: true)
+    }
+
+    func select(path: String, force: Bool = false) {
+        guard path != selectedPath || force else { return }
         selectedPath = path
         UserDefaults.standard.set(path, forKey: "selectedPath")
         latest = nil
@@ -348,6 +360,7 @@ final class MonitorModel: ObservableObject {
 
     func startPolling() {
         pollTask?.cancel()
+        isPaused = false
         isPolling = true
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -362,6 +375,97 @@ final class MonitorModel: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         isPolling = false
+    }
+
+    func pausePolling() {
+        stopPolling()
+        isPaused = true
+    }
+
+    func resumePolling() {
+        isPaused = false
+        startPolling()
+    }
+
+    func togglePaused() {
+        if isPaused { resumePolling() } else { pausePolling() }
+    }
+
+    /// Keep only the newest sample so the trend chart restarts from here.
+    func resetBaseline() {
+        history = latest.map { [$0] } ?? []
+        events = []
+        rates = Rates()
+        rearmAlerts()
+    }
+
+    /// Write a JSON diagnostics bundle to the temporary directory and return its URL.
+    func exportDiagnostics() -> URL? {
+        var root: [String: Any] = [:]
+        root["exportedAt"] = ISO8601DateFormatter().string(from: Date())
+        root["heartbeatPath"] = selectedPath
+        root["pollInterval"] = pollInterval
+        root["fileExists"] = fileExists
+        if let m = fileMtime { root["fileMtime"] = ISO8601DateFormatter().string(from: m) }
+        root["fileSize"] = fileSize
+        if let hb = latest {
+            let hbDict: [String: Any] = [
+                "numbers": hb.numbers,
+                "texts": hb.texts,
+                "mtime": ISO8601DateFormatter().string(from: hb.mtime),
+            ]
+            root["heartbeat"] = hbDict
+            root["sections"] = hb.sections.map { sec -> [String: Any] in
+                var d: [String: Any] = ["id": sec.id]
+                if let v = sec.docids { d["docids"] = v }
+                if let v = sec.sizeBytes { d["sizeBytes"] = v }
+                if let v = sec.numFile { d["numFile"] = v }
+                if let v = sec.nonCompacted { d["nonCompacted"] = v }
+                if let v = sec.mergeEndAge { d["mergeEndAge"] = v }
+                if let v = sec.mergeStartAge { d["mergeStartAge"] = v }
+                if let v = sec.syncEndAge { d["syncEndAge"] = v }
+                if let v = sec.openDirtyAge { d["openDirtyAge"] = v }
+                let add: [String: Any] = ["journaled": sec.add.journaled ?? -1, "processed": sec.add.processed ?? -1]
+                let upd: [String: Any] = ["journaled": sec.update.journaled ?? -1, "processed": sec.update.processed ?? -1]
+                let del: [String: Any] = ["journaled": sec.delete.journaled ?? -1, "processed": sec.delete.processed ?? -1]
+                d["add"] = add
+                d["update"] = upd
+                d["delete"] = del
+                return d
+            }
+        }
+        root["history"] = history.map { hb -> [String: Any] in
+            var d: [String: Any] = ["mtime": hb.mtime.timeIntervalSince1970]
+            if let p = hb.primary {
+                d["docids"] = p.docids ?? 0
+                d["backlog"] = p.totalBacklog
+                d["nonCompacted"] = p.nonCompacted ?? 0
+                d["mergeEndAge"] = p.mergeEndAge ?? 0
+            }
+            return d
+        }
+        root["events"] = events.prefix(300).map { ev -> [String: Any] in
+            ["time": ISO8601DateFormatter().string(from: ev.time), "title": ev.title, "detail": ev.detail]
+        }
+        root["shimLog"] = shimLog
+        root["accessSteps"] = accessSteps.map { (step: AccessStep) -> [String: Any] in
+            var d: [String: Any] = ["title": step.title, "detail": step.detail]
+            d["ok"] = step.ok
+            return d
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+            return nil
+        }
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("IndexWatch-export-\(f.string(from: Date())).json")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
     }
 
     func pollOnce() async {
