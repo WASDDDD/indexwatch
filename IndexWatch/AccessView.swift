@@ -4,6 +4,11 @@ import UIKit
 struct AccessView: View {
     @EnvironmentObject var model: MonitorModel
     @State private var copiedNote: String? = nil
+    @State private var prefsEntries: [(String, String)] = []
+    @State private var prefsFile: String = ""
+    @State private var prefsTruncated: Bool = false
+    @State private var prefsLoading: Bool = false
+    @State private var prefsError: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -12,6 +17,7 @@ struct AccessView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         statusCard
+                        prefsCard
                         StepsList()
                         candidatesCard
                         settingsCard
@@ -34,6 +40,81 @@ struct AccessView: View {
                         Image(systemName: "doc.on.doc")
                     }
                 }
+            }
+        }
+        .task {
+            if prefsEntries.isEmpty && prefsError == nil { loadPrefs() }
+        }
+    }
+
+    private var prefsCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    SectionHeader(title: "Siri 与搜索配置", subtitle: prefsFile.isEmpty ? "只读展示" : (prefsFile as NSString).lastPathComponent)
+                    Button {
+                        loadPrefs()
+                    } label: {
+                        Image(systemName: "arrow.clockwise").foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(prefsLoading)
+                }
+                Text("系统把 设置 → Siri 与搜索 里每个 App 的“在搜索中显示”等开关存在偏好 plist 里，这里只读列出原始键值；修改请去系统设置。")
+                    .font(.caption2).foregroundStyle(Theme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+                if prefsLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().tint(Theme.accent)
+                        Text("读取偏好…").font(.caption).foregroundStyle(Theme.textDim)
+                    }
+                } else if let e = prefsError {
+                    Text(e).font(.caption).foregroundStyle(Theme.amber)
+                } else if prefsEntries.isEmpty {
+                    Text("没有条目").font(.caption).foregroundStyle(Theme.textFaint)
+                } else {
+                    ForEach(prefsEntries.indices.prefix(150), id: \.self) { i in
+                        let kv = prefsEntries[i]
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(kv.0).font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.textDim).lineLimit(2)
+                            Text(kv.1).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white).lineLimit(2)
+                        }
+                    }
+                    if prefsTruncated || prefsEntries.count > 150 {
+                        Text("共 \(prefsEntries.count) 条，仅显示前 150 条")
+                            .font(.caption2).foregroundStyle(Theme.textFaint)
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadPrefs() {
+        guard !prefsLoading else { return }
+        prefsLoading = true
+        prefsError = nil
+        let candidates = [
+            "/private/var/mobile/Library/Preferences/com.apple.Spotlight.plist",
+            "/private/var/mobile/Library/Preferences/com.apple.spotlight.plist",
+        ]
+        Task {
+            let r = await Shim.async { () -> (String, [(String, String)], Bool)? in
+                for p in candidates {
+                    if let d = RustCore.plistDump(path: p, maxEntries: 400) {
+                        return (p, d.entries, d.truncated)
+                    }
+                }
+                return nil
+            }
+            prefsLoading = false
+            if let r = r {
+                prefsFile = r.0
+                prefsEntries = r.1
+                prefsTruncated = r.2
+            } else {
+                prefsFile = ""
+                prefsEntries = []
+                prefsError = "没有读到 com.apple.Spotlight.plist（可能路径不同或没有权限）"
             }
         }
     }

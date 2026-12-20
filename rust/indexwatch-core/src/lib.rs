@@ -1026,6 +1026,7 @@ pub fn json_output(s: &Snapshot, hb_mtime: f64, now: f64, alerts_list: &[Alert],
 // CLI entry (shared by the binary and the iOS FFI)
 // ---------------------------------------------------------------------------
 
+pub mod extra;
 pub mod ffi;
 
 use std::fs::OpenOptions;

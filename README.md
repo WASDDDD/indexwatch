@@ -24,7 +24,7 @@
 | 监控 | 状态横幅、四个统计卡（Docids / 索引体积 / 队列积压 / 上次合并结束）、队列进度条、合并与同步、节流与进程、趋势图、目录活动、变化事件 |
 | 报告 | CrashReporter 报告列表与详情，解析写入量、时长、平均速率、阈值、动作、PID 等字段 |
 | 干预 | 三个模式。索引：重建索引、清理队列日志、备份与还原。积压文件：从索引文件提取路径并在磁盘上批量删除。监控控制：暂停轮询、建立基线、手动路径、心跳备份、诊断导出 |
-| 接入 | hotd0g 接入步骤与结果、候选心跳文件列表、轮询与告警设置、完整 shim 日志 |
+| 接入 | hotd0g 接入步骤与结果、Siri 与搜索配置只读展示、候选心跳文件列表、轮询与告警设置、完整 shim 日志 |
 
 ## 接入流程
 
@@ -53,6 +53,10 @@
 - 每个位置右侧菜单可单独「备份改名」，普通文件还可「删除文件」
 - **可还原的备份**。扫描范围内带 `.indexwatch-bak-` 的条目会列出来，一键改回原名，原路径已存在时拒绝覆盖
 
+### 目录
+
+对预设目录（心跳所在目录、CoreSpotlight、Caches、Media、DCIM、Library）做顶层占用排行：Rust 核心递归统计每个条目的体积与文件数，按体积从大到小列出，并和该目录上一次扫描的总量比较给出变化量。可勾选普通文件批量删除或备份移走（目录只能备份改名），下方「本次会话的备份」可还原。
+
 ### 积压文件
 
 从心跳所在目录及索引存储里的普通文件中提取 `/private/var/mobile` 路径（按 UTF-8 字符串扫描，上限 64 MB，单文件 12 MB），逐个检查磁盘上是否仍然存在，然后列出结果。
@@ -70,6 +74,8 @@
 - 读取心跳里的 PID 做 `kill(pid, 0)` 存活探测
 - 备份并移走当前心跳文件
 - 生成 JSON 诊断包并通过系统分享面板导出
+- **睡眠辅助**：App 不能强制锁屏睡眠，这里把屏幕亮度调到 0、放开“保持屏幕常亮”并退回桌面，等系统「自动锁定」到时间后锁屏；另有恢复亮度、跳转 显示与亮度 设置
+- **心跳历史**：每次心跳变化由 Rust 核心追加一行到 App 文档目录的 JSONL（重启后保留），可导出 CSV 并分享、可清空
 
 所有破坏性动作先弹确认框，写明目标与后果。改名保留原数据，删除不可从 App 内恢复。
 
@@ -194,6 +200,11 @@ C FFI（`IndexWatch/IndexWatchRust.h` → `src/ffi.rs`）：
 | `iw_alerts(path, prev_state, now)` | 按文档规则生成 CRIT / WARN / INFO / OK 告警列表 |
 | `iw_pipeline()` | 读 `spotlightknowledged.pipeline.plist` 与 `spotlightknowledge.plist`，返回 embedding 面板 |
 | `iw_run(argv_json)` | 进程内运行 CLI，返回 `{code, stdout, stderr}` |
+| `iw_history_record / iw_history_info / iw_history_export_csv / iw_history_clear` | 心跳历史 JSONL 追加、摘要、导出 CSV、清空 |
+| `iw_dir_scan` | 目录顶层占用扫描（递归体积、文件数、与上次扫描的增量） |
+| `iw_plist_dump` | 把偏好 plist 扁平化成键值列表（Siri 与搜索配置） |
+| `iw_read_text` | 读取文本预览 |
+| `iw_zip_pack` | 把文件/目录打包成 ZIP（报告归档） |
 | `iw_version()` / `iw_free(p)` | 版本与释放字符串 |
 
 监控页新增三张卡片：

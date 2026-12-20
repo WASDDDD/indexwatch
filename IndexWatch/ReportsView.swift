@@ -7,6 +7,8 @@ struct ReportsView: View {
     @State private var loading = false
     @State private var filter: ReportFilter = .relevant
     @State private var loadNote: String? = nil
+    @State private var zipURL: URL? = nil
+    @State private var zipNote: String? = nil
 
     enum ReportFilter: String, CaseIterable, Identifiable {
         case relevant = "相关"
@@ -64,6 +66,38 @@ struct ReportsView: View {
                                 }
                             }
 
+                            if !filtered.isEmpty {
+                                Card {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Text("打包归档").font(.subheadline.weight(.semibold))
+                                            Spacer()
+                                            Button {
+                                                packZip()
+                                            } label: {
+                                                Label("打包当前 \(filtered.count) 份为 ZIP", systemImage: "archivebox")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(Theme.accent)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        if let note = zipNote {
+                                            Text(note).font(.caption2).foregroundStyle(Theme.textDim)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        if let u = zipURL {
+                                            ShareLink(item: u) {
+                                                Label("分享 \(u.lastPathComponent)", systemImage: "square.and.arrow.up")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(Theme.green)
+                                            }
+                                        }
+                                        Text("由 Rust 核心打包到 App 文档目录；单份报告详情页右上角可删除。")
+                                            .font(.caption2).foregroundStyle(Theme.textFaint)
+                                    }
+                                }
+                            }
+
                             if filtered.isEmpty {
                                 Card {
                                     Text(loading ? "正在读取…" : "没有匹配的报告（共读取 \(reports.count) 个文件）")
@@ -110,6 +144,23 @@ struct ReportsView: View {
             if ready && reports.isEmpty {
                 Task { await load() }
             }
+        }
+    }
+
+    private func packZip() {
+        let paths = filtered.map { $0.path }
+        guard !paths.isEmpty else { return }
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dest = dir.appendingPathComponent("IndexWatch-reports-\(f.string(from: Date())).zip")
+        let r = RustCore.zipPack(paths: paths, dest: dest.path)
+        if r.ok {
+            zipURL = dest
+            zipNote = "已打包 \(r.files) 个文件，\(Fmt.bytes(r.bytes))"
+        } else {
+            zipURL = nil
+            zipNote = "打包失败：\(r.error)"
         }
     }
 
@@ -185,9 +236,11 @@ struct ReportRow: View {
 struct ReportDetailView: View {
     let report: ReportFile
     @EnvironmentObject var model: MonitorModel
+    @Environment(\.dismiss) private var dismiss
     @State private var summary: ReportSummary? = nil
     @State private var loading = true
     @State private var copied = false
+    @State private var confirmDelete = false
 
     var body: some View {
         ZStack {
@@ -219,7 +272,7 @@ struct ReportDetailView: View {
         .navigationTitle(report.kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button(copied ? "已复制" : "复制原文") {
                     guard let s = summary else { return }
                     UIPasteboard.general.string = s.raw
@@ -227,7 +280,21 @@ struct ReportDetailView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
                 .disabled(summary == nil)
+                Button(role: .destructive) {
+                    confirmDelete = true
+                } label: {
+                    Image(systemName: "trash")
+                }
             }
+        }
+        .confirmationDialog("删除 \(report.name)？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                let r = Interventions.deleteFile(report.path)
+                if r.0 { dismiss() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("从磁盘删除这个报告文件，无法在 App 内恢复。")
         }
         .task { await load() }
     }

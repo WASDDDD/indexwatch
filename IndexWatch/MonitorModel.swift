@@ -158,6 +158,8 @@ final class MonitorModel: ObservableObject {
     @Published var docAlerts: [RustAlert] = []
     @Published var pipeline: PipelineSummary? = nil
     @Published var rustVersion: String = RustCore.version
+    @Published var historyRows = 0
+    @Published var historyMessage: String? = nil
     @Published var history: [Heartbeat] = []
     @Published var events: [ChangeEvent] = []
     @Published var rates = Rates()
@@ -212,6 +214,15 @@ final class MonitorModel: ObservableObject {
     private var loggerInstalled = false
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
     private var didBootstrapOnce = false
+
+    var historyURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("indexwatch_history.jsonl")
+    }
+    var historyCSVURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("indexwatch_history.csv")
+    }
     private let docPrevURL: URL = {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return dir.appendingPathComponent("indexwatch_doc_prev.json")
@@ -233,6 +244,7 @@ final class MonitorModel: ObservableObject {
     func start() {
         installLogger()
         applyIdleSetting()
+        refreshHistoryInfo()
         if !didBootstrapOnce {
             didBootstrapOnce = true
             bootstrap()
@@ -545,6 +557,43 @@ final class MonitorModel: ObservableObject {
         if history.count > 1440 { history.removeFirst(history.count - 1440) }
         evaluateAlerts(hb)
         refreshDocPanels(path: hb.path)
+        recordHistory(path: hb.path)
+    }
+
+    // MARK: - persistent heartbeat history (Rust core)
+
+    private func refreshHistoryInfo() {
+        let jsonl = historyURL.path
+        Task.detached(priority: .utility) { [weak self] in
+            let info = RustCore.historyInfo(jsonl: jsonl)
+            await MainActor.run { [weak self] in self?.historyRows = info.rows }
+        }
+    }
+
+    private func recordHistory(path: String) {
+        let jsonl = historyURL.path
+        Task.detached(priority: .utility) { [weak self] in
+            let r = RustCore.historyRecord(plist: path, jsonl: jsonl)
+            if r.ok {
+                await MainActor.run { [weak self] in self?.historyRows = r.rows }
+            }
+        }
+    }
+
+    func exportHistoryCSV() -> URL? {
+        let r = RustCore.historyExportCSV(jsonl: historyURL.path, csv: historyCSVURL.path)
+        if r.ok {
+            historyMessage = "已导出 \(r.rows) 行到 \(historyCSVURL.lastPathComponent)"
+            return historyCSVURL
+        }
+        historyMessage = r.error.isEmpty ? "导出失败" : "导出失败：\(r.error)"
+        return nil
+    }
+
+    func clearHistory() {
+        _ = RustCore.historyClear(jsonl: historyURL.path)
+        historyRows = 0
+        historyMessage = "已清空历史记录"
     }
 
     /// Spec alerts (iw_alerts) and the pipeline panel (iw_pipeline) from the Rust core.
@@ -696,7 +745,11 @@ final class MonitorModel: ObservableObject {
     // MARK: - reports
 
     func loadReports() async -> [ReportFile] {
-        await Shim.async { AccessManager.listReports() }
+        var extra: [String] = []
+        if !selectedPath.isEmpty {
+            extra.append((selectedPath as NSString).deletingLastPathComponent)
+        }
+        return await Shim.async { AccessManager.listReports(extraDirs: extra) }
     }
 
     func loadReportText(path: String) async -> (text: String, truncated: Bool) {

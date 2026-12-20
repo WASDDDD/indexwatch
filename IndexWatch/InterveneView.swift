@@ -7,6 +7,7 @@ enum InterventionKind {
     case restore(String)
     case delete([String])
     case resetBaseline
+    case clearHistory
 }
 
 struct PendingIntervention: Identifiable {
@@ -21,6 +22,7 @@ struct InterveneView: View {
     enum Mode: String, CaseIterable, Identifiable {
         case index = "索引"
         case backlog = "积压文件"
+        case storage = "目录"
         case monitor = "监控控制"
         var id: String { rawValue }
     }
@@ -41,9 +43,16 @@ struct InterveneView: View {
     @State private var selected: Set<String> = []
     @State private var sessionBackups: [String] = []
 
+    // storage mode (Rust iw_dir_scan)
+    @State private var storageRoot: String = ""
+    @State private var storageScan: DirScanSummary? = nil
+    @State private var storageLoading = false
+    @State private var storageSelected: Set<String> = []
+
     // monitor mode
     @State private var manualPath: String = ""
     @State private var exportURL: URL? = nil
+    @State private var csvURL: URL? = nil
 
     private var heartbeatDir: String {
         model.selectedPath.isEmpty ? "" : (model.selectedPath as NSString).deletingLastPathComponent
@@ -80,6 +89,7 @@ struct InterveneView: View {
                             switch mode {
                             case .index: indexContent
                             case .backlog: backlogContent
+                            case .storage: storageContent
                             case .monitor: monitorContent
                             }
                         }
@@ -102,6 +112,7 @@ struct InterveneView: View {
             .onChange(of: mode) { _, m in
                 if m == .index { refreshIndex() }
                 if m == .backlog && harvest == nil && !harvesting { startHarvest() }
+                if m == .storage && storageScan == nil && !storageLoading { startStorageScan() }
             }
             .onChange(of: model.selectedPath) { _, _ in
                 if mode == .index { refreshIndex() }
@@ -563,6 +574,197 @@ struct InterveneView: View {
         }
     }
 
+    // MARK: - storage mode (directory sizes via Rust iw_dir_scan)
+
+    private var storagePresets: [(name: String, path: String)] {
+        let hbDir = heartbeatDir.isEmpty ? AccessManager.libraryPath : heartbeatDir
+        return [
+            ("心跳目录", hbDir),
+            ("CoreSpotlight", "/private/var/mobile/Library/CoreSpotlight"),
+            ("Caches", "/private/var/mobile/Library/Caches"),
+            ("Media", "/private/var/mobile/Media"),
+            ("DCIM", "/private/var/mobile/Media/DCIM"),
+            ("Library", AccessManager.libraryPath),
+        ]
+    }
+
+    private func scanPrevPath(_ path: String) -> String {
+        var h: UInt64 = 1469598103934665603
+        for b in path.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("iw_scan_prev_\(String(h, radix: 16)).json").path
+    }
+
+    private func storageSelectedPaths(_ s: DirScanSummary) -> [String] {
+        s.entries.filter { storageSelected.contains($0.path) && !$0.isDir && !$0.isLink }.map { $0.path }
+    }
+
+    private func startStorageScan() {
+        guard model.accessReady, !storageLoading else { return }
+        let path = storageRoot.isEmpty ? (storagePresets.first?.path ?? "") : storageRoot
+        storageRoot = path
+        storageLoading = true
+        storageSelected.removeAll()
+        let prev = scanPrevPath(path)
+        Task {
+            let r = await Shim.async { RustCore.dirScan(dir: path, maxDepth: 3, maxEntries: 400, prevPath: prev) }
+            storageScan = r
+            storageLoading = false
+        }
+    }
+
+    @ViewBuilder private var storageContent: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "目录占用", subtitle: "Rust iw_dir_scan")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(storagePresets.indices, id: \.self) { i in
+                            let p = storagePresets[i]
+                            Button {
+                                storageRoot = p.path
+                                startStorageScan()
+                            } label: {
+                                Text(p.name)
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(storageRoot == p.path ? Theme.accent.opacity(0.25) : Theme.card2))
+                                    .overlay(Capsule().stroke(storageRoot == p.path ? Theme.accent.opacity(0.6) : Theme.cardStroke, lineWidth: 1))
+                                    .foregroundStyle(storageRoot == p.path ? Theme.accent : Theme.textDim)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                Text(storageRoot.isEmpty ? "—" : storageRoot)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.textDim)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let sc = storageScan {
+                    if let err = sc.error {
+                        Text(err).font(.caption).foregroundStyle(Theme.amber)
+                    } else {
+                        KeyValueRow(label: "合计", value: "\(Fmt.bytes(sc.totalBytes)) · \(Fmt.grouped(sc.files)) 文件")
+                        if sc.prevExists, let d = sc.deltaBytes {
+                            KeyValueRow(label: "较上次扫描", value: (d >= 0 ? "+" : "-") + Fmt.bytes(abs(d)),
+                                        valueColor: d > 0 ? Theme.amber : (d < 0 ? Theme.green : .white))
+                        } else {
+                            KeyValueRow(label: "较上次扫描", value: "首次扫描")
+                        }
+                    }
+                }
+                smallButton(storageLoading ? "扫描中…" : "重新扫描", icon: "arrow.clockwise") { startStorageScan() }
+                    .disabled(storageLoading)
+                Text("每个顶层条目按递归体积排序（深度 3、上限 20000 个条目）。目录不能删除，只能备份改名；普通文件可删除或备份。")
+                    .font(.caption2).foregroundStyle(Theme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+
+        if let sc = storageScan, sc.error == nil {
+            let sel = storageSelectedPaths(sc)
+            Card {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeader(title: "条目（按体积排序）", subtitle: "已选 \(sel.count) 个")
+                    HStack(spacing: 10) {
+                        smallButton("清空选择", icon: "xmark.circle") { storageSelected.removeAll() }
+                        smallButton("备份移走", icon: "archivebox.fill") {
+                            guard !sel.isEmpty else { return }
+                            pending = PendingIntervention(kind: .backup(sel), title: "备份移走 \(sel.count) 项",
+                                message: "将重命名为原名加 .indexwatch-bak-时间 后缀，内容保留，可在下方「本次会话的备份」还原。", button: "备份移走")
+                        }
+                        Button {
+                            guard !sel.isEmpty else { return }
+                            pending = PendingIntervention(kind: .delete(sel), title: "删除 \(sel.count) 个文件",
+                                message: "将直接删除选中的普通文件（目录只能备份移走），无法从 App 内恢复。", button: "删除 \(sel.count) 个")
+                        } label: {
+                            Label("删除选中", systemImage: "trash.fill")
+                                .font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity).padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.red.opacity(sel.isEmpty ? 0.06 : 0.18)))
+                                .foregroundStyle(sel.isEmpty ? Theme.textFaint : Theme.red)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(sel.isEmpty)
+                    }
+                    if storageLoading {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(Theme.accent)
+                            Text("扫描目录…").font(.caption).foregroundStyle(Theme.textDim)
+                        }
+                    } else if sc.entries.isEmpty {
+                        Text("目录为空或不可读").font(.caption).foregroundStyle(Theme.textFaint)
+                    } else {
+                        ForEach(sc.entries) { e in
+                            storageRow(e)
+                            if e.id != sc.entries.last?.id {
+                                Divider().background(Color.white.opacity(0.05))
+                            }
+                        }
+                    }
+                }
+            }
+            if !sessionBackups.isEmpty {
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionHeader(title: "本次会话的备份", subtitle: "\(sessionBackups.count) 项")
+                        ForEach(sessionBackups, id: \.self) { b in
+                            HStack(spacing: 8) {
+                                Text((b as NSString).lastPathComponent)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(Theme.textDim)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Button("还原") {
+                                    pending = PendingIntervention(kind: .restore(b), title: "还原备份",
+                                        message: "把 \((b as NSString).lastPathComponent) 改回原文件名。若原路径已存在会拒绝执行。", button: "还原")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func storageRow(_ e: ScanEntry) -> some View {
+        let selectable = !e.isDir && !e.isLink
+        let isSel = storageSelected.contains(e.path)
+        return Button {
+            guard selectable else { return }
+            if isSel { storageSelected.remove(e.path) } else { storageSelected.insert(e.path) }
+        } label: {
+            HStack(alignment: .center, spacing: 9) {
+                Image(systemName: selectable ? (isSel ? "checkmark.circle.fill" : "circle") : (e.isDir ? "folder" : "link"))
+                    .font(.footnote)
+                    .foregroundStyle(selectable ? (isSel ? Theme.accent : Theme.textFaint) : Theme.textFaint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(e.name)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(e.isDir ? "目录 · \(Fmt.grouped(e.files)) 文件" : "文件")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textFaint)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(Fmt.bytes(e.size)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Theme.textDim)
+                    Text(Fmt.dateTime(e.mtime)).font(.caption2).foregroundStyle(Theme.textFaint)
+                }
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - monitor mode (previous controls)
 
     @ViewBuilder private var monitorContent: some View {
@@ -629,6 +831,67 @@ struct InterveneView: View {
                     .padding(.horizontal, 12)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.accent.opacity(0.2)))
                 }
+            }
+        }
+
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "睡眠辅助")
+                Text("App 不能强制锁屏或让设备睡眠。这里做能做的：屏幕亮度调到 0、放开“保持屏幕常亮”、退回桌面；「设置 → 显示与亮度 → 自动锁定」到时间后系统自己锁屏进入睡眠。")
+                    .font(.caption2).foregroundStyle(Theme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button {
+                        model.keepAwake = false
+                        let msg = SleepHelper.prepareSleep()
+                        result = ActionResult(title: "睡眠辅助", ok: true, detail: msg)
+                    } label: {
+                        actionLabel("调暗并准备睡眠", icon: "moon.zzz.fill", color: Theme.purple, enabled: true)
+                    }
+                    .buttonStyle(.plain)
+                    smallButton("恢复亮度", icon: "sun.max") {
+                        result = ActionResult(title: "恢复亮度", ok: true, detail: SleepHelper.restoreBrightness())
+                    }
+                }
+                smallButton("打开 显示与亮度 设置", icon: "gearshape") {
+                    result = ActionResult(title: "设置", ok: true, detail: SleepHelper.openDisplaySettings())
+                }
+            }
+        }
+
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "心跳历史", subtitle: "持久化在 App 文档目录")
+                KeyValueRow(label: "已记录", value: "\(model.historyRows) 条")
+                if let m = model.historyMessage {
+                    Text(m).font(.caption2).foregroundStyle(Theme.green)
+                }
+                HStack(spacing: 10) {
+                    smallButton("导出 CSV", icon: "square.and.arrow.up") {
+                        csvURL = model.exportHistoryCSV()
+                    }
+                    Button {
+                        pending = PendingIntervention(kind: .clearHistory, title: "清空心跳历史",
+                            message: "删除 App 内保存的全部历史采样，不影响设备上的任何文件。", button: "清空")
+                    } label: {
+                        Label("清空历史", systemImage: "trash")
+                            .font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity).padding(.vertical, 9)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.card2))
+                            .foregroundStyle(Theme.textDim)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let u = csvURL {
+                    ShareLink(item: u) {
+                        Label("分享 \(u.lastPathComponent)", systemImage: "square.and.arrow.up")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.green)
+                    }
+                }
+                Text("每次心跳文件变化由 Rust 核心追加一行（mtime、docids、体积、积压、分代、merge/sync、三个队列、节流），App 重启后保留。")
+                    .font(.caption2).foregroundStyle(Theme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
 
@@ -765,6 +1028,7 @@ struct InterveneView: View {
             }
             result = ActionResult(title: "备份改名", ok: ok, detail: detail)
             refreshIndex()
+            if mode == .storage { startStorageScan() }
             model.rescan()
             Task { await model.pollOnce() }
 
@@ -773,6 +1037,7 @@ struct InterveneView: View {
             result = ActionResult(title: "还原备份", ok: r.0, detail: r.1)
             if r.0 { sessionBackups.removeAll { $0 == path } }
             refreshIndex()
+            if mode == .storage { startStorageScan() }
             model.rescan()
             Task { await model.pollOnce() }
 
@@ -788,11 +1053,17 @@ struct InterveneView: View {
             result = ActionResult(title: "删除文件", ok: ok, detail: detail)
             refreshAfterDelete()
             refreshIndex()
+            if mode == .storage { startStorageScan() }
             Task { await model.pollOnce() }
 
         case .resetBaseline:
             model.resetBaseline()
             result = ActionResult(title: "建立新基线", ok: true, detail: "历史与事件已清空，当前快照作为趋势起点")
+
+        case .clearHistory:
+            model.clearHistory()
+            csvURL = nil
+            result = ActionResult(title: "清空心跳历史", ok: true, detail: "App 内保存的历史采样已删除")
         }
     }
 

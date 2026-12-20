@@ -147,3 +147,90 @@ pub unsafe extern "C" fn iw_free(p: *mut c_char) {
 pub extern "C" fn iw_version() -> *mut c_char {
     to_c(env!("CARGO_PKG_VERSION").to_string())
 }
+
+
+// ---------------------------------------------------------------------------
+// extra: history, directory scan, plist dump, text, zip
+// ---------------------------------------------------------------------------
+
+use crate::extra;
+
+unsafe fn c_to_string(p: *const c_char) -> String {
+    if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().to_string() }
+}
+
+/// Append the current heartbeat to a JSONL history file.
+///
+/// # Safety
+/// Pointers must be valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn iw_history_record(plist_path: *const c_char, jsonl_path: *const c_char) -> *mut c_char {
+    to_c(extra::history_record(&c_to_string(plist_path), &c_to_string(jsonl_path)).to_string())
+}
+
+/// Summary of a JSONL history file: `{ok, rows, first, last}`.
+///
+/// # Safety
+/// Pointer must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn iw_history_info(jsonl_path: *const c_char) -> *mut c_char {
+    to_c(extra::history_info(&c_to_string(jsonl_path)).to_string())
+}
+
+/// Export a JSONL history file to CSV (header row + one row per sample).
+///
+/// # Safety
+/// Pointers must be valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn iw_history_export_csv(jsonl_path: *const c_char, csv_path: *const c_char) -> *mut c_char {
+    to_c(extra::history_export_csv(&c_to_string(jsonl_path), &c_to_string(csv_path)).to_string())
+}
+
+/// Remove the JSONL history file.
+///
+/// # Safety
+/// Pointer must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn iw_history_clear(jsonl_path: *const c_char) -> *mut c_char {
+    to_c(extra::history_clear(&c_to_string(jsonl_path)).to_string())
+}
+
+/// Top-level entries of a directory with recursive sizes.
+/// `prev_path` may be null; when given it holds the previous scan summary for the delta.
+///
+/// # Safety
+/// String pointers must be valid NUL-terminated UTF-8 or null.
+#[no_mangle]
+pub unsafe extern "C" fn iw_dir_scan(dir: *const c_char, max_depth: i32, max_entries: i32, prev_path: *const c_char) -> *mut c_char {
+    let prev = if prev_path.is_null() { None } else { Some(c_to_string(prev_path)) };
+    let prev_ref = prev.as_deref().filter(|s| !s.is_empty());
+    to_c(extra::dir_scan(&c_to_string(dir), max_depth.max(0), max_entries.max(1) as usize, prev_ref).to_string())
+}
+
+/// Flatten a plist into `[key, value]` pairs (dotted paths).
+///
+/// # Safety
+/// Pointer must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn iw_plist_dump(path: *const c_char, max_entries: i32) -> *mut c_char {
+    to_c(extra::plist_dump(&c_to_string(path), max_entries.max(1) as usize).to_string())
+}
+
+/// Read a text file (UTF-8 lossy) up to max_bytes.
+///
+/// # Safety
+/// Pointer must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn iw_read_text(path: *const c_char, max_bytes: i32) -> *mut c_char {
+    to_c(extra::read_text(&c_to_string(path), max_bytes.max(0) as usize).to_string())
+}
+
+/// Pack the given files/directories (JSON array of paths) into a zip archive.
+///
+/// # Safety
+/// Pointers must be valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn iw_zip_pack(paths_json: *const c_char, dest: *const c_char) -> *mut c_char {
+    let paths = extra::paths_from_json(&c_to_string(paths_json));
+    to_c(extra::zip_pack(&paths, &c_to_string(dest), 2000).to_string())
+}

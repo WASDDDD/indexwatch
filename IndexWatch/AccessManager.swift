@@ -257,10 +257,10 @@ enum AccessManager {
 
     // MARK: - crash reports
 
-    static func listReports() -> [ReportFile] {
+    static func listReports(extraDirs: [String] = []) -> [ReportFile] {
         var out: [ReportFile] = []
         var seen = Set<String>()
-        for dir in reportDirs {
+        for dir in reportDirs + extraDirs {
             let r = Shim.dict(hd_list(dir))
             guard Shim.bool(r, "ok") else { continue }
             for e in Shim.entries(r) {
