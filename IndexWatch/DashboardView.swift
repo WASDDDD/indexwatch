@@ -461,7 +461,20 @@ struct QueuesCard: View {
         Card {
             VStack(alignment: .leading, spacing: 14) {
                 SectionHeader(title: "\(section.displayName) · 队列", subtitle: section.id)
-                QueueRow(title: "删除 DELETE", color: Theme.red, q: section.delete, rate: r.delete)
+                QueueRow(title: "删除 DELETE", color: Theme.red, q: section.delete, rate: r.delete,
+                         actionTitle: model.deleteBurstBusy ? "处理中…" : "手动启动删除处理",
+                         actionBusy: model.deleteBurstBusy,
+                         action: { model.triggerDeleteBurst() })
+                if let msg = model.deleteBurstMessage {
+                    Text(msg)
+                        .font(.caption2)
+                        .foregroundStyle(msg.hasPrefix("✓") ? Theme.green : Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("XPC 已被沙盒拦截，这里是在被索引的 App 容器里写入再删除 64 个临时文件来制造一批删除事件，促使 fileindexerd 处理事件批次。等下一份心跳看 删除 processed 是否变化。")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Divider().background(Color.white.opacity(0.06))
                 QueueRow(title: "更新 UPDATE", color: Theme.amber, q: section.update, rate: r.update)
                 Divider().background(Color.white.opacity(0.06))
@@ -476,6 +489,9 @@ struct QueueRow: View {
     let color: Color
     let q: QueueCount
     let rate: Double
+    var actionTitle: String? = nil
+    var actionBusy: Bool = false
+    var action: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -497,6 +513,21 @@ struct QueueRow: View {
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(f >= 0.999 ? Theme.green : .white)
+                }
+            }
+            if let action = action, let title = actionTitle {
+                HStack {
+                    Spacer()
+                    Button(action: action) {
+                        Label(title, systemImage: "play.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(color.opacity(actionBusy ? 0.08 : 0.18)))
+                            .foregroundStyle(actionBusy ? Theme.textFaint : color)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(actionBusy)
                 }
             }
             GeometryReader { geo in

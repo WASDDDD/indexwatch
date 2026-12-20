@@ -230,3 +230,35 @@ enum FSEventsTrigger {
         }
     }
 }
+
+
+/// The delete queue is drained by fileindexerd's event loop. XPC is blocked by the
+/// app sandbox, so the one lever left is to create delete events inside an indexed
+/// root: the app's own container lives under /private/var/mobile/Containers/Data/Application,
+/// one of the paths fileindexerd subscribes to. Writing N temp files and removing them
+/// yields a burst of add+delete events for the daemon to process.
+enum DeleteBurst {
+    static func run(count: Int = 64) -> (ok: Bool, detail: String) {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return (false, "没有 Documents 目录")
+        }
+        let dir = docs.appendingPathComponent("iw-delete-burst", isDirectory: true)
+        do {
+            try? fm.removeItem(at: dir)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let payload = Data(repeating: 0x41, count: 64)
+            for i in 0..<count {
+                let f = dir.appendingPathComponent("d-\(i).tmp")
+                try payload.write(to: f, options: [])
+            }
+            for i in 0..<count {
+                try? fm.removeItem(at: dir.appendingPathComponent("d-\(i).tmp"))
+            }
+            try? fm.removeItem(at: dir)
+            return (true, "在 App 容器写入并删除 \(count) 个临时文件，产生一批删除事件（\(dir.path)）")
+        } catch {
+            return (false, "失败：\(error.localizedDescription)")
+        }
+    }
+}
