@@ -1,0 +1,73 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "LICENSE"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project IndexWatch.xcodeproj \
+            -scheme IndexWatch \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build 2>&1 | tee /tmp/indexwatch-build.log
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/IndexWatch.app out/Payload/
+          cd out
+          zip -qry IndexWatch-unsigned.ipa Payload
+          ls -la IndexWatch-unsigned.ipa
+          shasum -a 256 IndexWatch-unsigned.ipa | tee IndexWatch-unsigned.ipa.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IndexWatch-unsigned-ipa
+          path: |
+            out/IndexWatch-unsigned.ipa
+            out/IndexWatch-unsigned.ipa.sha256
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/indexwatch-build.log
+
+      - name: Publish latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          sleep 2
+          gh release create latest out/IndexWatch-unsigned.ipa out/IndexWatch-unsigned.ipa.sha256 \
+            --title "IndexWatch latest (unsigned IPA)" \
+            --notes "自动构建的未签名 IPA，使用自己的证书签名后安装。" \
+            --latest
