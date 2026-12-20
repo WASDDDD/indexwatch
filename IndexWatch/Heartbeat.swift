@@ -87,7 +87,7 @@ struct Heartbeat: Equatable {
     }
     var memoryThrottleCount: Double? { numbers["count_memory_throttle"] }
     var thermalThrottleCount: Double? { numbers["count_thermal_throttle"] }
-    var pid: Double? { numbers["pid"] ?? numbers["process_id"] }
+    var pid: Double? { numbers["pid"] ?? numbers["process_id"] ?? numbers["_reportPID"] }
     var uptime: Double? {
         numbers["time_since_launch_1"] ?? numbers["time_since_launch"] ?? numbers["uptime"]
     }
@@ -233,5 +233,67 @@ enum HeartbeatParser {
             s.extraNumbers[tail] = v
         }
         return s
+    }
+}
+
+
+// MARK: - Rust core snapshot bridge
+
+extension Heartbeat {
+    /// Build the app's model from the Rust core's `iw_parse` JSON.
+    /// Keeps the same field names the rest of the app already reads.
+    static func fromRust(path: String, mtime: Date, size: Int,
+                         snapshot: [String: Any], rawNumbers: [String: Any], rawTexts: [String: Any]) -> Heartbeat? {
+        guard let idx = snapshot["idx"] as? [String: Any], !idx.isEmpty else { return nil }
+        var numbers: [String: Double] = [:]
+        for (k, v) in rawNumbers {
+            if let n = v as? NSNumber { numbers[k] = n.doubleValue }
+        }
+        var texts: [String: String] = [:]
+        for (k, v) in rawTexts {
+            if let s = v as? String { texts[k] = s }
+        }
+
+        func op(_ e: [String: Any], _ key: String) -> QueueCount {
+            guard let d = e[key] as? [String: Any] else { return QueueCount() }
+            return QueueCount(journaled: (d["journaled"] as? NSNumber)?.doubleValue,
+                              processed: (d["processed"] as? NSNumber)?.doubleValue)
+        }
+        let mapped: Set<String> = ["docids", "size", "files", "gen_non_compacted", "merge_end",
+                                   "merge_start", "sync_end", "dirty_open", "add", "delete", "update", "backlog"]
+
+        var sections: [IndexSection] = []
+        for (id, raw) in idx {
+            guard let e = raw as? [String: Any] else { continue }
+            var s = IndexSection(id: id)
+            s.docids = (e["docids"] as? NSNumber)?.doubleValue
+            s.sizeBytes = (e["size"] as? NSNumber)?.doubleValue
+            s.numFile = (e["files"] as? NSNumber)?.doubleValue
+            s.nonCompacted = (e["gen_non_compacted"] as? NSNumber)?.doubleValue
+            s.mergeEndAge = (e["merge_end"] as? NSNumber)?.doubleValue
+            s.mergeStartAge = (e["merge_start"] as? NSNumber)?.doubleValue
+            s.syncEndAge = (e["sync_end"] as? NSNumber)?.doubleValue
+            s.openDirtyAge = (e["dirty_open"] as? NSNumber)?.doubleValue
+            s.add = op(e, "add")
+            s.update = op(e, "update")
+            s.delete = op(e, "delete")
+            var extras: [String: Double] = [:]
+            for (k, v) in e where !mapped.contains(k) {
+                if let n = v as? NSNumber { extras[k] = n.doubleValue }
+            }
+            s.extraNumbers = extras
+            sections.append(s)
+        }
+        sections.sort { a, b in
+            if a.id == "index_c" { return b.id != "index_c" }
+            if b.id == "index_c" { return false }
+            if a.id == "index_priority" { return b.id != "index_priority" }
+            if b.id == "index_priority" { return false }
+            return a.id < b.id
+        }
+
+        return Heartbeat(path: path, mtime: mtime, size: size, fetchedAt: Date(),
+                         numbers: numbers, texts: texts, sections: sections,
+                         allKeys: numbers.keys.sorted())
     }
 }

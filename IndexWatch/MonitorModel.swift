@@ -155,6 +155,9 @@ final class MonitorModel: ObservableObject {
     // MARK: monitoring state
     @Published var selectedPath: String = ""
     @Published var latest: Heartbeat? = nil
+    @Published var docAlerts: [RustAlert] = []
+    @Published var pipeline: PipelineSummary? = nil
+    @Published var rustVersion: String = RustCore.version
     @Published var history: [Heartbeat] = []
     @Published var events: [ChangeEvent] = []
     @Published var rates = Rates()
@@ -209,6 +212,10 @@ final class MonitorModel: ObservableObject {
     private var loggerInstalled = false
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
     private var didBootstrapOnce = false
+    private let docPrevURL: URL = {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("indexwatch_doc_prev.json")
+    }()
 
     init() {
         let d = UserDefaults.standard
@@ -352,6 +359,7 @@ final class MonitorModel: ObservableObject {
         dirRate = 0
         lastDirTime = nil
         lastDirBytes = nil
+        docAlerts = []
         rearmAlerts()
         pollCounter = 0
     }
@@ -488,20 +496,19 @@ final class MonitorModel: ObservableObject {
 
         let changed = (latest == nil) || (lastReadMtime != mtime) || (lastReadSize != size)
         if changed {
-            let cap: UInt64 = UInt64(min(Double(size) + 4096, 8 * 1024 * 1024))
-            let r = await Shim.async { Shim.dict(hd_read(path, 0, max(cap, 65536))) }
-            if Shim.bool(r, "ok"), let data = r["data"] as? Data {
-                if let hb = HeartbeatParser.load(path: path, mtime: mtime, size: size, data: data) {
-                    lastError = nil
-                    lastReadMtime = mtime
-                    lastReadSize = size
-                    ingest(hb)
-                } else {
-                    lastError = "plist 解析失败（\(data.count) 字节）"
-                }
+            // Parsing and derived metrics come from the Rust core (iw_parse).
+            let parsed = await Shim.async { RustCore.parse(path: path) }
+            if parsed.ok,
+               let hb = Heartbeat.fromRust(path: path, mtime: mtime, size: size,
+                                           snapshot: parsed.snapshot,
+                                           rawNumbers: parsed.rawNumbers,
+                                           rawTexts: parsed.rawTexts) {
+                lastError = nil
+                lastReadMtime = mtime
+                lastReadSize = size
+                ingest(hb)
             } else {
-                let e = Int(Shim.double(r, "errnoValue") ?? -1)
-                lastError = "读取失败 errno=\(e)"
+                lastError = parsed.ok ? "Rust 快照缺少索引分区" : "解析失败：\(parsed.error)"
             }
         }
 
@@ -537,6 +544,22 @@ final class MonitorModel: ObservableObject {
         history.append(hb)
         if history.count > 1440 { history.removeFirst(history.count - 1440) }
         evaluateAlerts(hb)
+        refreshDocPanels(path: hb.path)
+    }
+
+    /// Spec alerts (iw_alerts) and the pipeline panel (iw_pipeline) from the Rust core.
+    private func refreshDocPanels(path: String) {
+        let prevURL = docPrevURL
+        Task.detached(priority: .utility) { [weak self] in
+            let now = Date().timeIntervalSince1970
+            let alerts = RustCore.alerts(path: path, prevStatePath: prevURL.path, now: now)
+            let pipe = RustCore.pipeline()
+            RustCore.saveSnapshot(path: path, to: prevURL)
+            await MainActor.run { [weak self] in
+                self?.docAlerts = alerts
+                self?.pipeline = pipe
+            }
+        }
     }
 
     // MARK: - derived views of state

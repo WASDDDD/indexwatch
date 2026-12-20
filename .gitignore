@@ -7,3 +7,5 @@ out/
 xcuserdata/
 *.xcuserstate
 .DS_Store
+IndexWatch/libindexwatch_core.a
+rust/indexwatch-core/target

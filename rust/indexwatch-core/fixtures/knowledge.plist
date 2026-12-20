@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>SpotlightKnowledgeV2</key>
+	<dict>
+		<key>embeddingGenCompleteDay#com.apple.Maps</key>
+		<integer>0</integer>
+		<key>embeddingGenCompleteDay#com.apple.mobilenotes</key>
+		<integer>7</integer>
+		<key>embeddingGenCompleteDay#com.apple.mobileslideshow</key>
+		<integer>4</integer>
+		<key>embeddingGenCompleteDay#com.tencent.xinWeChat</key>
+		<integer>13</integer>
+		<key>embeddingGenStartTime</key>
+		<string>2026-11-30T17:47:28Z</string>
+		<key>embeddingModelVersion</key>
+		<integer>12</integer>
+		<key>graphVersionV2</key>
+		<integer>53</integer>
+		<key>suggestedEventsGenCompleteDay</key>
+		<integer>9465</integer>
+	</dict>
+</dict>
+</plist>

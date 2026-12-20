@@ -49,6 +49,9 @@ struct MonitorView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     HeroBanner()
+                    if !model.docAlerts.isEmpty {
+                        DocAlertsCard()
+                    }
                     if let err = model.lastError {
                         Card {
                             Label(err, systemImage: "exclamationmark.triangle.fill")
@@ -66,6 +69,12 @@ struct MonitorView: View {
                             MergeCard(section: sec)
                         }
                         ThrottleCard()
+                        if let hb = model.latest, hb.sections.count > 1 {
+                            AllIndexesCard(sections: hb.sections)
+                        }
+                        if let p = model.pipeline {
+                            PipelineCard(pipeline: p)
+                        }
                         TrendCard(metric: $metric)
                         if let ds = model.dirStat {
                             DirActivityCard(stat: ds)
@@ -864,6 +873,128 @@ struct RawFieldsCard: View {
                 }
                 if hb.numbers.isEmpty {
                     Text("plist 中没有数值字段").font(.caption).foregroundStyle(Theme.textFaint)
+                }
+            }
+        }
+    }
+}
+
+
+// MARK: - Rust core cards
+
+/// Alerts produced by the Rust core with the indexwatch spec rules (fixed thresholds).
+struct DocAlertsCard: View {
+    @EnvironmentObject var model: MonitorModel
+
+    private func color(_ level: String) -> Color {
+        switch level {
+        case "CRIT": return Theme.red
+        case "WARN": return Theme.amber
+        case "OK": return Theme.green
+        default: return Theme.accent
+        }
+    }
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader(title: "体检", subtitle: "indexwatch 规则 · Rust 核心 v\(model.rustVersion)")
+                ForEach(model.docAlerts) { a in
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(a.level)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(color(a.level))
+                            .frame(width: 44)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(color(a.level).opacity(0.15)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(a.msg)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.white)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !a.fix.isEmpty {
+                                Text("→ \(a.fix)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every index instance reported by the heartbeat (index_c, priority, a, b, cx, mail...).
+struct AllIndexesCard: View {
+    @EnvironmentObject var model: MonitorModel
+    let sections: [IndexSection]
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader(title: "全部索引实例", subtitle: "\(sections.count) 个")
+                ForEach(sections) { sec in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(sec.displayName)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("\(sec.id) · \(Fmt.grouped(sec.docids ?? 0)) docids · \(Fmt.bytes(sec.sizeBytes ?? 0)) · \(Fmt.grouped(sec.numFile ?? 0)) 文件")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.textDim)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("代 \(Int(sec.nonCompacted ?? 0))")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle((sec.nonCompacted ?? 0) >= 8 ? Theme.amber : .white)
+                            Text("merge \(Fmt.shortDuration((sec.mergeEndAge ?? 0) + model.elapsedSinceWrite))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Theme.textDim)
+                        }
+                    }
+                    if sec.id != sections.last?.id {
+                        Divider().background(Color.white.opacity(0.05))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// spotlightknowledged pipeline + SpotlightKnowledge embedding panel (iw_pipeline).
+struct PipelineCard: View {
+    let pipeline: PipelineSummary
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader(title: "Pipeline / Knowledge", subtitle: "spotlightknowledged")
+                if let e = pipeline.error, !e.isEmpty {
+                    Text(e)
+                        .font(.caption)
+                        .foregroundStyle(Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                KeyValueRow(label: "Embedding 启用", value: pipeline.enabled ?? "—")
+                KeyValueRow(label: "无结果已处理", value: pipeline.noResult.map { Fmt.grouped($0) } ?? "—")
+                KeyValueRow(label: "待重捐 bundle", value: "\(pipeline.bundleCount)")
+                KeyValueRow(label: "非零待重捐",
+                            value: pipeline.nonzero.isEmpty ? "无" : pipeline.nonzero.map { "\($0.name): \(Fmt.grouped($0.value))" }.joined(separator: "、"),
+                            valueColor: pipeline.nonzero.isEmpty ? .white : Theme.amber)
+                KeyValueRow(label: "模型 / 图版本", value: "v\(pipeline.model ?? "—") / v\(pipeline.graph ?? "—")")
+                KeyValueRow(label: "Embedding 开始", value: pipeline.start ?? "—")
+                KeyValueRow(label: "已完成轮次", value: pipeline.done.isEmpty ? "—" : "\(pipeline.done.count) 个 App")
+                if !pipeline.done.isEmpty {
+                    Text(pipeline.done.map { "\($0.name) \(Int($0.value))" }.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

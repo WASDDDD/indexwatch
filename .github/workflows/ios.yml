@@ -17,6 +17,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Rust core tests (macOS host)
+        run: |
+          set -o pipefail
+          cargo test --manifest-path rust/indexwatch-core/Cargo.toml 2>&1 | tee /tmp/rust-test.log
+
+      - name: Build Rust core (iOS staticlib)
+        run: |
+          set -o pipefail
+          cargo build --release --lib --manifest-path rust/indexwatch-core/Cargo.toml \
+            --target aarch64-apple-ios 2>&1 | tee /tmp/rust-ios.log
+          ls -la rust/indexwatch-core/target/aarch64-apple-ios/release/libindexwatch_core.a
+          cp rust/indexwatch-core/target/aarch64-apple-ios/release/libindexwatch_core.a IndexWatch/libindexwatch_core.a
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -60,7 +77,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: /tmp/indexwatch-build.log
+          path: |
+            /tmp/indexwatch-build.log
+            /tmp/rust-ios.log
+            /tmp/rust-test.log
 
       - name: Publish latest release
         if: github.ref == 'refs/heads/main'
