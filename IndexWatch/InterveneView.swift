@@ -142,12 +142,18 @@ struct InterveneView: View {
                         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.card2))
                         .foregroundStyle(.white)
                     Button("使用") {
-                        model.selectManual(path: manualPath)
+                        let raw = manualPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let normalized = raw.hasPrefix("/var/") ? "/private" + raw : raw
+                        model.selectManual(path: raw)
                         if let err = model.lastError {
                             result = ActionResult(title: "手动路径", ok: false, detail: err)
+                        } else if normalized.hasPrefix("/") && !Intervention.exists(normalized) {
+                            result = ActionResult(title: "手动路径", ok: false,
+                                                  detail: "文件暂不存在，已设为监控目标等待它出现：\(normalized)")
                         } else {
                             result = ActionResult(title: "手动路径", ok: true, detail: model.selectedPath)
                         }
+                        refreshBackups()
                         loadDir(defaultDir)
                     }
                     .font(.footnote.weight(.semibold))
