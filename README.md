@@ -192,6 +192,28 @@ IndexWatch/
 - 积压路径靠扫描索引二进制文件里的可读字符串提取，系统若用相对路径、哈希或压缩格式保存队列，扫描结果会为空或不全
 - 「启动索引流程 / 启动删除清理」依赖私有 XPC，能否连上取决于 App 沙盒是否放行 mach-lookup 以及系统版本的协议，失败时诊断卡片里会显示具体错误
 
+## Rust 核心（rust/indexwatch-core）
+
+监控页的解析、派生指标和「体检」告警由 Rust crate `rust/indexwatch-core` 负责，Swift 只做界面和 hotd0g 授权。crate 是从交接文档《Spotlight 索引进度看板（indexwatch）》的参考实现移植来的，自带 13 项验收测试，同一份代码也能编译成命令行工具。
+
+C FFI（`IndexWatch/IndexWatchRust.h` → `src/ffi.rs`）：
+
+| 函数 | 作用 |
+|---|---|
+| `iw_parse(path)` | 解析心跳 plist（XML 或 binary），返回文档里的 `snapshot`（六个索引实例的 docids/体积/队列/merge/节流等）以及 `raw_numbers` / `raw_texts` 原始字段 |
+| `iw_alerts(path, prev_state, now)` | 按文档规则生成 CRIT / WARN / INFO / OK 告警列表 |
+| `iw_pipeline()` | 读 `spotlightknowledged.pipeline.plist` 与 `spotlightknowledge.plist`，返回 embedding 面板 |
+| `iw_run(argv_json)` | 进程内运行 CLI，返回 `{code, stdout, stderr}` |
+| `iw_version()` / `iw_free(p)` | 版本与释放字符串 |
+
+监控页新增三张卡片：
+
+- **体检**：Rust 规则告警（merge >24h CRIT / >6h WARN、非压缩代 ≥20 CRIT / ≥8 WARN、删除队列停摆、内存节流、docids 激增、积压扩大、计数器回退、磁盘吃紧、心跳过期等），带处置提示。上次快照保存在 Documents/indexwatch_doc_prev.json 供下次对比
+- **全部索引实例**：`index_c / index_priority / index_a / index_b / index_cx / index_mail` 的 docids、体积、文件数、未压缩代与 merge 间隔
+- **Pipeline / Knowledge**：Embedding 启用时间、无结果已处理数、待重捐 bundle 数与非零项、模型与图版本、各 App 的 embedding 轮次
+
+构建时 `.github/workflows/ios.yml` 先跑 `cargo test`（macOS 宿主），再交叉编译 `aarch64-apple-ios` 静态库并链接进 App。
+
 ## 许可与致谢
 
 本项目以 GPLv3 发布，是 hotd0g 的衍生作品。
