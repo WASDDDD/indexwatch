@@ -115,7 +115,7 @@ enum AccessManager {
         emit("bookmark 授权 Library", false, summarizeFailure(g))
 
         // Route 2: locate the Library inode with fsgetpath, grant it via LocalStorage fid=
-        let f = Shim.dict(hd_find_inode(libraryPath, 1_500_000, 8))
+        let f = Shim.dict(hd_find_inode(libraryPath, 4_000_000, 12))
         if Shim.bool(f, "ok"), let ino = Shim.double(f, "ino") {
             let fr = Shim.dict(hd_fid_grant_ino(UInt64(ino)))
             if Shim.bool(fr, "ok") && canList(libraryPath) {
@@ -151,7 +151,7 @@ enum AccessManager {
     /// Make sure a directory is listable, granting its inode through fid= if needed.
     static func ensureListable(_ dir: String) -> Bool {
         if canList(dir) { return true }
-        let f = Shim.dict(hd_find_inode(dir, 1_500_000, 6))
+        let f = Shim.dict(hd_find_inode(dir, 4_000_000, 8))
         if Shim.bool(f, "ok"), let ino = Shim.double(f, "ino") {
             _ = Shim.dict(hd_fid_grant_ino(UInt64(ino)))
             return canList(dir)
@@ -201,7 +201,17 @@ enum AccessManager {
         }
 
         for root in watchRoots where canList(root) {
-            scan(root, depth: 0, maxDepth: 2, maxDirs: 800)
+            scan(root, depth: 0, maxDepth: 3, maxDirs: 800)
+        }
+        if found.isEmpty {
+            // A directory grant is normally recursive, but if it is not, grant the
+            // two most important roots individually before falling back to a Library walk.
+            for root in watchRoots.prefix(2) where !canList(root) {
+                if ensureListable(root) {
+                    res.notes.append("补授权 \(root)")
+                    scan(root, depth: 0, maxDepth: 3, maxDirs: 800)
+                }
+            }
         }
         if found.isEmpty {
             if canList(libraryPath) {

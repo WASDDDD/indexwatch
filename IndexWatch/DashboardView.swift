@@ -64,6 +64,9 @@ struct MonitorView: View {
                         if let ds = model.dirStat {
                             DirActivityCard(stat: ds)
                         }
+                        if let hb = model.latest, hb.sections.isEmpty {
+                            RawFieldsCard(hb: hb)
+                        }
                         EventsCard()
                     }
                     FooterCard()
@@ -823,6 +826,35 @@ struct FooterCard: View {
                     .font(.caption2)
                     .foregroundStyle(Theme.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+
+struct RawFieldsCard: View {
+    let hb: Heartbeat
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader(title: "原始字段", subtitle: "未识别到索引分区，直接列出 plist 数值")
+                ForEach(hb.numbers.keys.sorted(), id: \.self) { k in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(k)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textDim)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        Text(Fmt.grouped(hb.numbers[k] ?? 0, digits: 2))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white)
+                    }
+                }
+                if hb.numbers.isEmpty {
+                    Text("plist 中没有数值字段").font(.caption).foregroundStyle(Theme.textFaint)
+                }
             }
         }
     }
