@@ -44,6 +44,15 @@
 
 ### 索引
 
+**手动启动系统流程**（卡片位于本模式顶部）
+
+- **启动索引流程**。通过 `fileindexerd` 的私有 XPC（`FileIndexerDaemon.FileIndexerProtocol`）先调 `getRootIDsWithCompletionHandler:` 拿扫描根目录，再对每个根调 `startScanFor:completionHandler:`（iOS 27 协议）。iOS 26 协议自动回退到 `getRootsWithCompletionHandler:` + `startScanWithCompletionHandler:`
+- **启动删除清理**。先 `queueScanFor:` 再 `startScanFor:`，删除 GC（清理磁盘上已不存在的索引项）随扫描启动一起执行
+- **丢弃索引状态**。发一条 Darwin 通知 `com.apple.fileIndexer.indexDrop`（名字取自 `fileindexerd` 二进制字符串）
+- 服务名从 `/System/Library/LaunchDaemons/com.apple.fileindexerd.plist` 与 `/System/Library/xpc/launchd.plist` 现场读取，另有一组候选名兜底。每次触发都会在「触发诊断」卡片里列出：找到了哪些服务名、哪个服务响应、协议版本、扫描根列表、每个调用的成功或错误（包括沙盒拒绝 mach-lookup 的原始错误）
+
+**索引干预**
+
 自动定位当前心跳所在目录以及 `CoreSpotlight`、`Metadata/CoreSpotlight`、`Spotlight` 等位置下的索引存储目录、队列/日志文件与心跳文件，按类别列出并统计体积和文件数。
 
 - **重建索引**。把识别到的索引存储目录整目录重命名为 `原名.indexwatch-bak-时间戳`，系统之后会当作索引不存在并从头重建。确认框会列出将要改名的目录，嵌套目录会自动合并为最外层一项
@@ -159,6 +168,8 @@ IndexWatch/
   Heartbeat.swift           心跳 plist 解析、分区模型
   AccessManager.swift       接入链、发现、目录统计、报告列目录
   Interventions.swift       手动干预底层操作（列目录、备份改名、还原、删除、进程信号）
+  FIXPCShim.h / .m          fileindexerd XPC 客户端（服务发现、协议 26/27 探测、startScan 触发）
+  SystemTrigger.swift       XPC 触发流程编排与诊断文本
   IndexTools.swift          索引位置定位、体积统计、积压路径提取
   MonitorModel.swift        轮询、差分、速率、告警、趋势、暂停/基线/诊断导出
   Reports.swift             .ips 解析
@@ -179,6 +190,7 @@ IndexWatch/
 - 设备上没有用户证书时只能得到未签名 IPA
 - 手动干预里的进程信号与删除操作受沙盒限制，失败时页面会显示系统返回的 errno
 - 积压路径靠扫描索引二进制文件里的可读字符串提取，系统若用相对路径、哈希或压缩格式保存队列，扫描结果会为空或不全
+- 「启动索引流程 / 启动删除清理」依赖私有 XPC，能否连上取决于 App 沙盒是否放行 mach-lookup 以及系统版本的协议，失败时诊断卡片里会显示具体错误
 
 ## 许可与致谢
 

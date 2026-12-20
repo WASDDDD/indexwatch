@@ -35,6 +35,8 @@ struct InterveneView: View {
     @State private var locations: [IndexLocation] = []
     @State private var backups: [DirEntry] = []
     @State private var indexLoading = false
+    @State private var triggerBusy = false
+    @State private var triggerLines: [String] = []
 
     // backlog mode
     @State private var harvest: HarvestResult? = nil
@@ -166,6 +168,8 @@ struct InterveneView: View {
     // MARK: - index mode
 
     @ViewBuilder private var indexContent: some View {
+        triggerCard
+        if !triggerLines.isEmpty { triggerReportCard }
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeader(title: "索引干预", subtitle: indexLoading ? "扫描中…" : "\(locations.count) 个位置")
@@ -277,6 +281,100 @@ struct InterveneView: View {
                 }
             }
         }
+    }
+
+    // MARK: - system triggers (fileindexerd XPC)
+
+    private var triggerCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "手动启动系统流程", subtitle: "fileindexerd XPC")
+                Text("直接调用 fileindexerd 的私有 XPC，先问它要扫描根目录，再对每个根发 startScan，让系统立刻开始索引扫描。删除 GC（清理磁盘上已不存在的索引项）在扫描启动时一并执行，所以「启动删除清理」会先 queue 再 start。服务名从 launchd plist 现场读取，并同时尝试 iOS 27 与 iOS 26 两套协议。")
+                    .font(.caption2).foregroundStyle(Theme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    Button {
+                        runTrigger(action: "start", label: "启动索引流程", queueFirst: false)
+                    } label: {
+                        actionLabel(triggerBusy ? "执行中…" : "启动索引流程", icon: "play.circle.fill", color: Theme.accent, enabled: !triggerBusy)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(triggerBusy)
+
+                    Button {
+                        runTrigger(action: "start", label: "启动删除清理", queueFirst: true)
+                    } label: {
+                        actionLabel(triggerBusy ? "执行中…" : "启动删除清理", icon: "trash.circle.fill", color: Theme.purple, enabled: !triggerBusy)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(triggerBusy)
+                }
+
+                Button {
+                    runIndexDrop()
+                } label: {
+                    actionLabel("丢弃索引状态（indexDrop 通知）", icon: "bolt.circle.fill", color: Theme.amber, enabled: !triggerBusy)
+                }
+                .buttonStyle(.plain)
+                .disabled(triggerBusy)
+
+                Text("「丢弃索引状态」只发一条 Darwin 通知 com.apple.fileIndexer.indexDrop（取自 fileindexerd 二进制字符串），是否被系统监听取决于版本。两个 XPC 按钮每次都会给出探测与调用结果。")
+                    .font(.caption2).foregroundStyle(Theme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var triggerReportCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    SectionHeader(title: "触发诊断", subtitle: triggerBusy ? "执行中…" : "最近一次")
+                    Button("清空") {
+                        triggerLines = []
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.textDim)
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(triggerLines.indices, id: \.self) { i in
+                            Text(triggerLines[i])
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Theme.textDim)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+    }
+
+    private func runTrigger(action: String, label: String, queueFirst: Bool) {
+        guard !triggerBusy else { return }
+        triggerBusy = true
+        triggerLines = ["正在\(label)…"]
+        Task {
+            let report = await Shim.async {
+                SystemTrigger.run(action: action, queueFirst: queueFirst)
+            }
+            triggerLines = report.lines
+            triggerBusy = false
+            result = ActionResult(title: label, ok: report.ok,
+                                  detail: report.ok ? "系统已接受请求，接着看心跳里的队列与合并计数是否变化" : "未能触发，详见下方诊断")
+            Task { await model.pollOnce() }
+        }
+    }
+
+    private func runIndexDrop() {
+        guard !triggerBusy else { return }
+        let r = SystemTrigger.postNotification(SystemTrigger.indexDropNotification)
+        triggerLines = ["notify_post \(SystemTrigger.indexDropNotification)：\(r.1)"]
+        result = ActionResult(title: "indexDrop 通知", ok: r.0 == 0, detail: r.1)
+        Task { await model.pollOnce() }
     }
 
     private func locationRow(_ loc: IndexLocation) -> some View {
