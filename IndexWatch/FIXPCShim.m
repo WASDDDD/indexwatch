@@ -53,7 +53,10 @@ static void FILog(NSMutableArray *events, NSLock *lock, NSString *fmt, ...) {
 
 static NSXPCConnection *FIMakeConnection(NSString *service, Protocol *proto,
                                          NSMutableArray *events, NSLock *lock) {
-    NSXPCConnection *c = [[NSXPCConnection alloc] initWithMachServiceName:service options:0];
+    // initWithMachServiceName:options: is marked unavailable in the iOS SDK even though
+    // the class still implements it. Pass options as nil (0), same trick as the hotd0g shim.
+    SEL initSel = NSSelectorFromString(@"initWithMachServiceName:options:");
+    NSXPCConnection *c = [[NSXPCConnection alloc] performSelector:initSel withObject:service withObject:nil];
     if (!c) return nil;
     [c setRemoteObjectInterface:[NSXPCInterface interfaceWithProtocol:proto]];
     [c setInterruptionHandler:^{
