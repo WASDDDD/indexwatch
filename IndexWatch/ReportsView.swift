@@ -289,7 +289,7 @@ struct ReportDetailView: View {
         }
         .confirmationDialog("删除 \(report.name)？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                let r = Interventions.deleteFile(report.path)
+                let r = Intervention.deleteFile(report.path)
                 if r.0 { dismiss() }
             }
             Button("取消", role: .cancel) {}
