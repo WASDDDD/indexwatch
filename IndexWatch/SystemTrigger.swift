@@ -36,13 +36,14 @@ enum SystemTrigger {
 
     static let indexDropNotification = "com.apple.fileIndexer.indexDrop"
 
-    static func discover() -> (services: [String], notes: [String]) {
+    static func discover() -> (services: [String], notes: [String], job: [String]) {
         let d = Shim.dict(fi_discover_services())
         let found = (d["services"] as? [Any])?.compactMap { $0 as? String } ?? []
         let notes = (d["notes"] as? [Any])?.compactMap { $0 as? String } ?? []
+        let job = (d["job"] as? [Any])?.compactMap { $0 as? String } ?? []
         var out: [String] = []
         for s in found + candidateServices where !out.contains(s) { out.append(s) }
-        return (out, notes)
+        return (out, notes, job)
     }
 
     static func probe(_ service: String, timeout: Double = 1.5) -> FIProbe {
@@ -78,8 +79,13 @@ enum SystemTrigger {
     /// queueFirst also sends queueScanFor: before starting (iOS 27 API only).
     static func run(action: String, queueFirst: Bool = false) -> FITriggerReport {
         var lines: [String] = []
-        let (services, notes) = discover()
-        for n in notes { lines.append("· " + n) }
+        let d = discover()
+        let services = d.services
+        for n in d.notes { lines.append("· " + n) }
+        if !d.job.isEmpty {
+            lines.append("任务定义：")
+            for j in d.job.prefix(24) { lines.append("  " + j) }
+        }
         lines.append("候选服务：" + services.joined(separator: "、"))
 
         var hit: FIProbe? = nil
@@ -92,10 +98,11 @@ enum SystemTrigger {
                 break
             } else {
                 lines.append("✗ \(s)：\(p.error)")
+                for ev in p.events.prefix(4) { lines.append("    " + ev) }
             }
         }
         guard let p = hit else {
-            lines.append("没有服务响应。可能是沙盒禁止 mach-lookup，或服务名不在候选里。")
+            lines.append("没有服务响应。错误文本里 NSCocoaErrorDomain 4097 / 沙盒相关字样表示 mach-lookup 被拒绝，此时 App 内无法直连该守护进程。")
             return FITriggerReport(ok: false, lines: lines)
         }
 

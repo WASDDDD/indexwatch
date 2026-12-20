@@ -51,19 +51,49 @@ static void FILog(NSMutableArray *events, NSLock *lock, NSString *fmt, ...) {
     [lock unlock];
 }
 
+static NSXPCConnection *IWConnWithOptions(NSString *service, NSUInteger options) {
+    SEL sel = NSSelectorFromString(@"initWithMachServiceName:options:");
+    NSMethodSignature *sig = [[NSXPCConnection class] instanceMethodSignatureForSelector:sel];
+    if (!sig) return nil;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    id target = [NSXPCConnection alloc];
+    inv.target = target;
+    inv.selector = sel;
+    NSString *svc = service;
+    NSUInteger opt = options;
+    [inv setArgument:&svc atIndex:2];
+    [inv setArgument:&opt atIndex:3];
+    @try {
+        [inv invoke];
+    } @catch (NSException *e) {
+        return nil;
+    }
+    void *ret = NULL;
+    [inv getReturnValue:&ret];
+    if (!ret) return nil;
+    if ((__bridge void *)target == ret) return target;
+    return (__bridge NSXPCConnection *)ret;
+}
+
 static NSXPCConnection *FIMakeConnection(NSString *service, Protocol *proto,
-                                         NSMutableArray *events, NSLock *lock) {
-    // initWithMachServiceName:options: is marked unavailable in the iOS SDK even though
-    // the class still implements it. Pass options as nil (0), same trick as the hotd0g shim.
-    SEL initSel = NSSelectorFromString(@"initWithMachServiceName:options:");
-    NSXPCConnection *c = [[NSXPCConnection alloc] performSelector:initSel withObject:service withObject:nil];
+                                         NSMutableArray *events, NSLock *lock,
+                                         NSUInteger options) {
+    NSXPCConnection *c = nil;
+    if (options == 0) {
+        // initWithMachServiceName:options: is marked unavailable in the iOS SDK even though
+        // the class still implements it. Pass options as nil (0), same trick as the hotd0g shim.
+        SEL initSel = NSSelectorFromString(@"initWithMachServiceName:options:");
+        c = [[NSXPCConnection alloc] performSelector:initSel withObject:service withObject:nil];
+    } else {
+        c = IWConnWithOptions(service, options);
+    }
     if (!c) return nil;
     [c setRemoteObjectInterface:[NSXPCInterface interfaceWithProtocol:proto]];
     [c setInterruptionHandler:^{
-        FILog(events, lock, @"interrupted");
+        FILog(events, lock, @"interrupted (opt%lu)", (unsigned long)options);
     }];
     [c setInvalidationHandler:^{
-        FILog(events, lock, @"invalidated");
+        FILog(events, lock, @"invalidated (opt%lu)", (unsigned long)options);
     }];
     [c resume];
     return c;
@@ -78,7 +108,30 @@ static NSArray *FISnapshot(NSMutableArray *events, NSLock *lock) {
 
 #pragma mark - discovery
 
-static void FICollectJob(id obj, NSMutableArray *services, NSMutableArray *labels) {
+static NSString *FIDescribeValue(id v, int depth) {
+    if (depth > 4) return @"…";
+    if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v stringValue];
+    if ([v isKindOfClass:[NSDate class]]) return [(NSDate *)v description];
+    if ([v isKindOfClass:[NSArray class]]) {
+        NSMutableArray *parts = [NSMutableArray array];
+        for (id x in (NSArray *)v) [parts addObject:FIDescribeValue(x, depth + 1)];
+        return [parts componentsJoinedByString:@", "];
+    }
+    if ([v isKindOfClass:[NSDictionary class]]) {
+        NSMutableArray *parts = [NSMutableArray array];
+        NSArray *keys = [[(NSDictionary *)v allKeys] sortedArrayUsingSelector:@selector(compare:)];
+        for (id k in keys) {
+            [parts addObject:[NSString stringWithFormat:@"%@=%@", k, FIDescribeValue([(NSDictionary *)v objectForKey:k], depth + 1)]];
+        }
+        return [parts componentsJoinedByString:@"; "];
+    }
+    return [v description] ?: @"?";
+}
+
+static void FICollectJob(id obj, NSMutableArray *services, NSMutableArray *labels,
+                         NSMutableArray *jobLines, int depth) {
+    if (depth > 8) return;
     if ([obj isKindOfClass:[NSDictionary class]]) {
         NSDictionary *d = (NSDictionary *)obj;
         BOOL match = NO;
@@ -100,10 +153,29 @@ static void FICollectJob(id obj, NSMutableArray *services, NSMutableArray *label
             } else if ([ms isKindOfClass:[NSArray class]]) {
                 [services addObjectsFromArray:(NSArray *)ms];
             }
+            NSArray *keys = [[d allKeys] sortedArrayUsingSelector:@selector(compare:)];
+            for (id k in keys) {
+                if ([k isEqual:@"MachServices"]) continue;
+                if ([k isEqual:@"ProgramArguments"] || [k isEqual:@"Program"] || [k isEqual:@"Label"]) {
+                    // keep these: they are the most useful lines
+                }
+                NSString *line = [NSString stringWithFormat:@"%@: %@", k, FIDescribeValue(d[k], 0)];
+                if (line.length > 420) line = [[line substringToIndex:420] stringByAppendingString:@"…"];
+                if ([jobLines count] < 40) [jobLines addObject:line];
+            }
+            if ([ms isKindOfClass:[NSDictionary class]]) {
+                NSMutableArray *names = [NSMutableArray array];
+                for (id mk in [(NSDictionary *)ms allKeys]) {
+                    [names addObject:[NSString stringWithFormat:@"%@(%@)", mk, FIDescribeValue([(NSDictionary *)ms objectForKey:mk], 0)]];
+                }
+                if ([jobLines count] < 40) {
+                    [jobLines addObject:[NSString stringWithFormat:@"MachServices: %@", [names componentsJoinedByString:@", "]]];
+                }
+            }
         }
-        for (id v in [d allValues]) FICollectJob(v, services, labels);
+        for (id v in [d allValues]) FICollectJob(v, services, labels, jobLines, depth + 1);
     } else if ([obj isKindOfClass:[NSArray class]]) {
-        for (id v in (NSArray *)obj) FICollectJob(v, services, labels);
+        for (id v in (NSArray *)obj) FICollectJob(v, services, labels, jobLines, depth + 1);
     }
 }
 
@@ -115,6 +187,7 @@ NSDictionary *fi_discover_services(void) {
     NSMutableArray *services = [NSMutableArray array];
     NSMutableArray *labels = [NSMutableArray array];
     NSMutableArray *notes = [NSMutableArray array];
+    NSMutableArray *jobLines = [NSMutableArray array];
     for (NSString *p in paths) {
         NSError *err = nil;
         NSData *data = [NSData dataWithContentsOfFile:p options:0 error:&err];
@@ -131,27 +204,40 @@ NSDictionary *fi_discover_services(void) {
             continue;
         }
         NSUInteger before = services.count;
-        FICollectJob(plist, services, labels);
+        FICollectJob(plist, services, labels, jobLines, 0);
         [notes addObject:[NSString stringWithFormat:@"%@ 已读 %lu 字节，匹配到 %lu 个 MachService",
                           p, (unsigned long)data.length, (unsigned long)(services.count - before)]];
     }
     NSArray *uniq = [[[NSOrderedSet alloc] initWithArray:services] array];
     NSArray *uniqLabels = [[[NSOrderedSet alloc] initWithArray:labels] array];
-    return @{ @"services": uniq ?: @[], @"labels": uniqLabels ?: @[], @"notes": notes };
+    NSArray *uniqJob = [[[NSOrderedSet alloc] initWithArray:jobLines] array];
+    return @{ @"services": uniq ?: @[], @"labels": uniqLabels ?: @[],
+              @"notes": notes, @"job": uniqJob ?: @[] };
 }
 
 #pragma mark - probe
 
-static NSDictionary *FIProbe27(NSString *service, double timeout,
+static NSDictionary *FIProbeOk(NSString *service, NSString *api, NSArray *roots) {
+    NSMutableArray *strs = [NSMutableArray array];
+    for (id r in roots ?: @[]) {
+        NSString *s = [r isKindOfClass:[NSString class]] ? (NSString *)r : [r description];
+        if (s) [strs addObject:s];
+    }
+    return @{ @"ok": @YES, @"api": api, @"roots": strs, @"error": @"", @"dead": @NO };
+}
+
+static NSDictionary *FIProbe27(NSString *service, double timeout, NSUInteger options,
                                NSMutableArray *events, NSLock *lock) {
-    NSXPCConnection *c = FIMakeConnection(service, @protocol(FIProto27), events, lock);
-    if (!c) return @{ @"ok": @NO, @"error": @"could not create connection" };
+    NSXPCConnection *c = FIMakeConnection(service, @protocol(FIProto27), events, lock, options);
+    if (!c) return @{ @"ok": @NO, @"dead": @YES, @"error": @"could not create connection" };
     __block NSArray *roots = nil;
     __block NSError *rerr = nil;
+    __block NSError *perr = nil;
     __block BOOL replied = NO;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     id<FIProto27> proxy = [c remoteObjectProxyWithErrorHandler:^(NSError *e) {
-        FILog(events, lock, @"[27] proxy error %@", FIErrText(e));
+        perr = e;
+        FILog(events, lock, @"[27/opt%lu] proxy error %@", (unsigned long)options, FIErrText(e));
         dispatch_semaphore_signal(sem);
     }];
     [proxy getRootIDsWithCompletionHandler:^(NSArray *r, NSError *e) {
@@ -164,34 +250,33 @@ static NSDictionary *FIProbe27(NSString *service, double timeout,
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)));
     if (w != 0) {
         [c invalidate];
-        return @{ @"ok": @NO, @"error": @"timeout waiting for getRootIDsWithCompletionHandler" };
+        return @{ @"ok": @NO, @"dead": @NO, @"error": @"timeout waiting for getRootIDsWithCompletionHandler" };
     }
     [c invalidate];
     if (!replied) {
-        return @{ @"ok": @NO, @"error": @"no reply (proxy error)" };
+        if (perr) return @{ @"ok": @NO, @"dead": @YES,
+                            @"error": [NSString stringWithFormat:@"proxy error %@", FIErrText(perr)] };
+        return @{ @"ok": @NO, @"dead": @NO, @"error": @"no reply" };
     }
     if (rerr) {
-        return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"daemon error %@", FIErrText(rerr)] };
+        return @{ @"ok": @NO, @"dead": @NO, @"error": [NSString stringWithFormat:@"daemon error %@", FIErrText(rerr)] };
     }
-    NSMutableArray *strs = [NSMutableArray array];
-    for (id r in roots ?: @[]) {
-        NSString *s = [r isKindOfClass:[NSString class]] ? (NSString *)r : [r description];
-        if (s) [strs addObject:s];
-    }
-    return @{ @"ok": @YES, @"api": @"27", @"roots": strs, @"error": @"" };
+    return FIProbeOk(service, @"27", roots);
 }
 
-static NSDictionary *FIProbe26(NSString *service, double timeout,
+static NSDictionary *FIProbe26(NSString *service, double timeout, NSUInteger options,
                                NSMutableArray *events, NSLock *lock) {
-    NSXPCConnection *c = FIMakeConnection(service, @protocol(FIProto26), events, lock);
-    if (!c) return @{ @"ok": @NO, @"error": @"could not create connection" };
+    NSXPCConnection *c = FIMakeConnection(service, @protocol(FIProto26), events, lock, options);
+    if (!c) return @{ @"ok": @NO, @"dead": @YES, @"error": @"could not create connection" };
     __block NSArray *a = nil;
     __block NSArray *b = nil;
     __block NSError *rerr = nil;
+    __block NSError *perr = nil;
     __block BOOL replied = NO;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     id<FIProto26> proxy = [c remoteObjectProxyWithErrorHandler:^(NSError *e) {
-        FILog(events, lock, @"[26] proxy error %@", FIErrText(e));
+        perr = e;
+        FILog(events, lock, @"[26/opt%lu] proxy error %@", (unsigned long)options, FIErrText(e));
         dispatch_semaphore_signal(sem);
     }];
     [proxy getRootsWithCompletionHandler:^(NSArray *ra, NSArray *rb, NSError *e) {
@@ -205,19 +290,17 @@ static NSDictionary *FIProbe26(NSString *service, double timeout,
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)));
     if (w != 0) {
         [c invalidate];
-        return @{ @"ok": @NO, @"error": @"timeout waiting for getRootsWithCompletionHandler" };
+        return @{ @"ok": @NO, @"dead": @NO, @"error": @"timeout waiting for getRootsWithCompletionHandler" };
     }
     [c invalidate];
-    if (!replied) return @{ @"ok": @NO, @"error": @"no reply (proxy error)" };
-    if (rerr) return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"daemon error %@", FIErrText(rerr)] };
-    NSMutableArray *strs = [NSMutableArray array];
-    for (NSArray *src in @[a ?: @[], b ?: @[]]) {
-        for (id r in src) {
-            NSString *s = [r isKindOfClass:[NSString class]] ? (NSString *)r : [r description];
-            if (s) [strs addObject:s];
-        }
+    if (!replied) {
+        if (perr) return @{ @"ok": @NO, @"dead": @YES,
+                            @"error": [NSString stringWithFormat:@"proxy error %@", FIErrText(perr)] };
+        return @{ @"ok": @NO, @"dead": @NO, @"error": @"no reply" };
     }
-    return @{ @"ok": @YES, @"api": @"26", @"roots": strs, @"error": @"" };
+    if (rerr) return @{ @"ok": @NO, @"dead": @NO, @"error": [NSString stringWithFormat:@"daemon error %@", FIErrText(rerr)] };
+    NSArray *roots = [(a ?: @[]) arrayByAddingObjectsFromArray:(b ?: @[])];
+    return FIProbeOk(service, @"26", roots);
 }
 
 NSDictionary *fi_probe(NSString *service, double timeout) {
@@ -226,27 +309,36 @@ NSDictionary *fi_probe(NSString *service, double timeout) {
     if (!service.length) return @{ @"ok": @NO, @"error": @"empty service name", @"events": @[] };
     if (timeout <= 0) timeout = 3.0;
 
-    NSDictionary *r27 = FIProbe27(service, timeout, events, lock);
-    if ([r27[@"ok"] boolValue]) {
-        NSMutableDictionary *out = [r27 mutableCopy];
-        out[@"service"] = service;
-        out[@"events"] = FISnapshot(events, lock);
-        return out;
+    NSDictionary *last27 = nil;
+    NSDictionary *last26 = nil;
+    for (NSUInteger opts = 0; opts <= 1; opts++) {
+        NSDictionary *r27 = FIProbe27(service, timeout, opts, events, lock);
+        last27 = r27;
+        if ([r27[@"ok"] boolValue]) {
+            NSMutableDictionary *out = [r27 mutableCopy];
+            out[@"service"] = service;
+            out[@"events"] = FISnapshot(events, lock);
+            return out;
+        }
+        BOOL dead27 = [r27[@"dead"] boolValue];
+        FILog(events, lock, @"[27/opt%lu] %@", (unsigned long)opts, r27[@"error"] ?: @"failed");
+        if (!dead27) {
+            NSDictionary *r26 = FIProbe26(service, timeout, opts, events, lock);
+            last26 = r26;
+            if ([r26[@"ok"] boolValue]) {
+                NSMutableDictionary *out = [r26 mutableCopy];
+                out[@"service"] = service;
+                out[@"events"] = FISnapshot(events, lock);
+                return out;
+            }
+            FILog(events, lock, @"[26/opt%lu] %@", (unsigned long)opts, r26[@"error"] ?: @"failed");
+        }
     }
-    FILog(events, lock, @"[27] %@", r27[@"error"] ?: @"failed");
-
-    NSDictionary *r26 = FIProbe26(service, timeout, events, lock);
-    if ([r26[@"ok"] boolValue]) {
-        NSMutableDictionary *out = [r26 mutableCopy];
-        out[@"service"] = service;
-        out[@"events"] = FISnapshot(events, lock);
-        return out;
-    }
-    FILog(events, lock, @"[26] %@", r26[@"error"] ?: @"failed");
-
-    return @{ @"ok": @NO, @"service": service, @"api": @"",
-              @"roots": @[],
-              @"error": [NSString stringWithFormat:@"27: %@ | 26: %@", r27[@"error"] ?: @"?", r26[@"error"] ?: @"?"],
+    NSString *e27 = last27[@"error"] ?: @"?";
+    NSString *e26 = last26[@"error"] ?: @"(skipped)";
+    return @{ @"ok": @NO, @"service": service, @"api": @"", @"roots": @[],
+              @"dead": @([last27[@"dead"] boolValue] || [last26[@"dead"] boolValue]),
+              @"error": [NSString stringWithFormat:@"27: %@ | 26: %@", e27, e26],
               @"events": FISnapshot(events, lock) };
 }
 
@@ -260,7 +352,7 @@ NSDictionary *fi_trigger(NSString *service, NSString *api, NSString *action,
     if (timeout <= 0) timeout = 4.0;
     BOOL is27 = [api isEqualToString:@"27"];
 
-    NSXPCConnection *c = FIMakeConnection(service, is27 ? @protocol(FIProto27) : @protocol(FIProto26), events, lock);
+    NSXPCConnection *c = FIMakeConnection(service, is27 ? @protocol(FIProto27) : @protocol(FIProto26), events, lock, 0);
     if (!c) return @{ @"ok": @NO, @"error": @"could not create connection", @"events": @[] };
 
     __block BOOL replied = NO;
