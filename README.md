@@ -23,7 +23,7 @@
 |---|---|
 | 监控 | 状态横幅、四个统计卡（Docids / 索引体积 / 队列积压 / 上次合并结束）、队列进度条、合并与同步、节流与进程、趋势图、目录活动、变化事件 |
 | 报告 | CrashReporter 报告列表与详情，解析写入量、时长、平均速率、阈值、动作、PID 等字段 |
-| 干预 | 三个模式。索引：重建索引、清理队列日志、备份与还原。积压文件：从索引文件提取路径并在磁盘上批量删除。监控控制：暂停轮询、建立基线、手动路径、进程信号、心跳备份、诊断导出 |
+| 干预 | 三个模式。索引：重建索引、清理队列日志、备份与还原。积压文件：从索引文件提取路径并在磁盘上批量删除。监控控制：暂停轮询、建立基线、手动路径、心跳备份、诊断导出 |
 | 接入 | hotd0g 接入步骤与结果、候选心跳文件列表、轮询与告警设置、完整 shim 日志 |
 
 ## 接入流程
@@ -43,13 +43,6 @@
 「干预」页顶部分为三个模式：索引、积压文件、监控控制。监控页工具栏也有暂停/继续和立即刷新按钮。
 
 ### 索引
-
-**手动启动系统流程**（卡片位于本模式顶部）
-
-- **启动索引流程**。通过 `fileindexerd` 的私有 XPC（`FileIndexerDaemon.FileIndexerProtocol`）先调 `getRootIDsWithCompletionHandler:` 拿扫描根目录，再对每个根调 `startScanFor:completionHandler:`（iOS 27 协议）。iOS 26 协议自动回退到 `getRootsWithCompletionHandler:` + `startScanWithCompletionHandler:`
-- **启动删除清理**。先 `queueScanFor:` 再 `startScanFor:`，删除 GC（清理磁盘上已不存在的索引项）随扫描启动一起执行
-- **丢弃索引状态**。发一条 Darwin 通知 `com.apple.fileIndexer.indexDrop`（名字取自 `fileindexerd` 二进制字符串）
-- 服务名从 `/System/Library/LaunchDaemons/com.apple.fileindexerd.plist` 与 `/System/Library/xpc/launchd.plist` 现场读取，另有一组候选名兜底。每次触发都会在「触发诊断」卡片里列出：找到了哪些服务名、哪个服务响应、协议版本、扫描根列表、每个调用的成功或错误（包括沙盒拒绝 mach-lookup 的原始错误）
 
 **索引干预**
 
@@ -74,7 +67,7 @@
 
 - 暂停轮询、立即刷新、重新扫描候选、建立新基线
 - 手动指定心跳文件路径，支持 `/var/...` 写法并自动规范为 `/private/var/...`
-- 读取心跳里的 PID 做 `kill(pid, 0)` 存活探测，可发送 `SIGTERM` 请求系统重启 `fileindexerd`
+- 读取心跳里的 PID 做 `kill(pid, 0)` 存活探测
 - 备份并移走当前心跳文件
 - 生成 JSON 诊断包并通过系统分享面板导出
 
@@ -167,9 +160,7 @@ IndexWatch/
   ShimBridge.swift          shim 返回值的安全转换
   Heartbeat.swift           心跳 plist 解析、分区模型
   AccessManager.swift       接入链、发现、目录统计、报告列目录
-  Interventions.swift       手动干预底层操作（列目录、备份改名、还原、删除、进程信号）
-  FIXPCShim.h / .m          fileindexerd XPC 客户端（服务发现、协议 26/27 探测、startScan 触发）
-  SystemTrigger.swift       XPC 触发流程编排与诊断文本
+  Interventions.swift       手动干预底层操作（列目录、备份改名、还原、删除、存活探测）
   IndexTools.swift          索引位置定位、体积统计、积压路径提取
   MonitorModel.swift        轮询、差分、速率、告警、趋势、暂停/基线/诊断导出
   Reports.swift             .ips 解析
@@ -188,9 +179,8 @@ IndexWatch/
 - Library 之外（例如 `/private/var/db`）的路径不在 hotd0g 授权范围内
 - 报告摘要按字段名启发式提取，不同系统版本的 `.ips` 结构可能不同，原文始终完整保留
 - 设备上没有用户证书时只能得到未签名 IPA
-- 手动干预里的进程信号与删除操作受沙盒限制，失败时页面会显示系统返回的 errno
+- 沙盒不允许 App 跨进程发信号或对系统服务的 mach-lookup，所以 App 里没有"命令 fileindexerd 启动扫描/删除流程"的按钮；干预只提供文件级操作（改名、还原、删除）
 - 积压路径靠扫描索引二进制文件里的可读字符串提取，系统若用相对路径、哈希或压缩格式保存队列，扫描结果会为空或不全
-- 「启动索引流程 / 启动删除清理」依赖私有 XPC，能否连上取决于 App 沙盒是否放行 mach-lookup 以及系统版本的协议，失败时诊断卡片里会显示具体错误
 
 ## Rust 核心（rust/indexwatch-core）
 

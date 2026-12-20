@@ -3,7 +3,6 @@ import UIKit
 import Darwin
 
 enum InterventionKind {
-    case kill(Int32)
     case backup([String])
     case restore(String)
     case delete([String])
@@ -35,11 +34,6 @@ struct InterveneView: View {
     @State private var locations: [IndexLocation] = []
     @State private var backups: [DirEntry] = []
     @State private var indexLoading = false
-    @State private var triggerBusy = false
-    @State private var triggerLines: [String] = []
-    @State private var jobLines: [String] = []
-    @State private var jobLaunchNames: [String] = []
-    @State private var jobLoading = false
 
     // backlog mode
     @State private var harvest: HarvestResult? = nil
@@ -99,23 +93,14 @@ struct InterveneView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Theme.bg, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        copyDiagnostics()
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                    }
-                }
-            }
             .onAppear {
-                if model.accessReady { refreshIndex(); refreshJobInfo() }
+                if model.accessReady { refreshIndex() }
             }
             .onChange(of: model.accessReady) { _, ready in
-                if ready { refreshIndex(); refreshJobInfo() }
+                if ready { refreshIndex() }
             }
             .onChange(of: mode) { _, m in
-                if m == .index { refreshIndex(); refreshJobInfo() }
+                if m == .index { refreshIndex() }
                 if m == .backlog && harvest == nil && !harvesting { startHarvest() }
             }
             .onChange(of: model.selectedPath) { _, _ in
@@ -180,9 +165,6 @@ struct InterveneView: View {
     // MARK: - index mode
 
     @ViewBuilder private var indexContent: some View {
-        triggerCard
-        jobCard
-        if !triggerLines.isEmpty { triggerReportCard }
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeader(title: "索引干预", subtitle: indexLoading ? "扫描中…" : "\(locations.count) 个位置")
@@ -294,227 +276,6 @@ struct InterveneView: View {
                 }
             }
         }
-    }
-
-    // MARK: - system triggers (fileindexerd XPC)
-
-    private var triggerCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 10) {
-                SectionHeader(title: "手动启动系统流程", subtitle: "fileindexerd XPC")
-                Text("直接调用 fileindexerd 的私有 XPC，先问它要扫描根目录，再对每个根发 startScan，让系统立刻开始索引扫描。删除 GC（清理磁盘上已不存在的索引项）在扫描启动时一并执行，所以「启动删除清理」会先 queue 再 start。服务名从 launchd plist 现场读取，并同时尝试 iOS 27 与 iOS 26 两套协议。")
-                    .font(.caption2).foregroundStyle(Theme.textFaint)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 10) {
-                    Button {
-                        runTrigger(action: "start", label: "启动索引流程", queueFirst: false)
-                    } label: {
-                        actionLabel(triggerBusy ? "执行中…" : "启动索引流程", icon: "play.circle.fill", color: Theme.accent, enabled: !triggerBusy)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(triggerBusy)
-
-                    Button {
-                        runTrigger(action: "start", label: "启动删除清理", queueFirst: true)
-                    } label: {
-                        actionLabel(triggerBusy ? "执行中…" : "启动删除清理", icon: "trash.circle.fill", color: Theme.purple, enabled: !triggerBusy)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(triggerBusy)
-                }
-
-                Button {
-                    runIndexDrop()
-                } label: {
-                    actionLabel("发送触发通知（indexDrop + LaunchEvents）", icon: "bolt.circle.fill", color: Theme.amber, enabled: !triggerBusy)
-                }
-                .buttonStyle(.plain)
-                .disabled(triggerBusy)
-
-                Button {
-                    runFSEventsBump()
-                } label: {
-                    actionLabel("触发 FSEvents（写入并删除 App 容器临时文件）", icon: "waveform.path", color: Theme.green, enabled: !triggerBusy)
-                }
-                .buttonStyle(.plain)
-                .disabled(triggerBusy)
-
-                Text("任务定义显示 fileindexerd 的 LaunchEvents 只有 FSEvents（Containers/Shared/AppGroup、Containers/Data/Application）和系统 BGTask（auto-trash），没有 notifyd 通知名，所以上面那几个 LaunchEvents 名字只能当事件流名看。XPC 已被沙盒拒绝（4099）。FSEvents 按钮在 App 自己的容器（位于 Containers/Data/Application 下）写入并删除临时文件，产生 LaunchEvent 路径上的文件事件：守护进程若因内存压力退出，launchd 会按 LaunchEvents 把它拉起并开始扫描；若在运行，则收到一次文件事件。")
-                    .font(.caption2).foregroundStyle(Theme.textFaint)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var jobCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    SectionHeader(title: "launchd 任务定义", subtitle: "com.apple.fileindexerd")
-                    Button {
-                        copyDiagnostics()
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        refreshJobInfo()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(jobLoading)
-                }
-                if jobLines.isEmpty {
-                    Text(jobLoading ? "读取中…" : "没有读到任务定义（launchd plist 不可读）")
-                        .font(.caption).foregroundStyle(Theme.textFaint)
-                } else {
-                    ForEach(jobLines.indices, id: \.self) { i in
-                        Text(jobLines[i])
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(Theme.textDim)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }
-                }
-                if !jobLaunchNames.isEmpty {
-                    Text("LaunchEvents 名称")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.amber)
-                        .padding(.top, 2)
-                    ForEach(jobLaunchNames, id: \.self) { n in
-                        Text(n)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(Theme.amber)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-        }
-    }
-
-    private func refreshJobInfo() {
-        guard model.accessReady, !jobLoading else { return }
-        jobLoading = true
-        Task {
-            let info = await Shim.async { SystemTrigger.jobInfo() }
-            jobLines = info.job
-            jobLaunchNames = info.launchNames
-            jobLoading = false
-        }
-    }
-
-    private var triggerReportCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    SectionHeader(title: "触发诊断", subtitle: triggerBusy ? "执行中…" : "最近一次")
-                    Button("复制") {
-                        copyDiagnostics()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
-                    Button("清空") {
-                        triggerLines = []
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.textDim)
-                }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(triggerLines.indices, id: \.self) { i in
-                            Text(triggerLines[i])
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(Theme.textDim)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-                .frame(maxHeight: 220)
-            }
-        }
-    }
-
-    private func runTrigger(action: String, label: String, queueFirst: Bool) {
-        guard !triggerBusy else { return }
-        triggerBusy = true
-        triggerLines = ["正在\(label)…"]
-        Task {
-            let report = await Shim.async {
-                SystemTrigger.run(action: action, queueFirst: queueFirst)
-            }
-            triggerLines = report.lines
-            triggerBusy = false
-            result = ActionResult(title: label, ok: report.ok,
-                                  detail: report.ok ? "系统已接受请求，接着看心跳里的队列与合并计数是否变化" : "未能触发，详见下方诊断")
-            Task { await model.pollOnce() }
-        }
-    }
-
-    private func buildDiagnosticText() -> String {
-        var out: [String] = []
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        out.append("=== IndexWatch 诊断 \(f.string(from: Date())) ===")
-        out.append("Rust 核心 \(model.rustVersion) · 接入 \(model.accessReady ? "ready" : "not ready") · 文件 \(model.selectedPath)")
-        out.append("")
-        out.append("--- launchd 任务定义 (com.apple.fileindexerd) ---")
-        if jobLines.isEmpty {
-            out.append("(未读取)")
-        } else {
-            out.append(contentsOf: jobLines)
-        }
-        if !jobLaunchNames.isEmpty {
-            out.append("--- LaunchEvents 名称 ---")
-            out.append(contentsOf: jobLaunchNames)
-        }
-        out.append("")
-        out.append("--- 触发诊断 ---")
-        if triggerLines.isEmpty {
-            out.append("(尚无)")
-        } else {
-            out.append(contentsOf: triggerLines)
-        }
-        return out.joined(separator: "\n")
-    }
-
-    private func copyDiagnostics() {
-        let text = buildDiagnosticText()
-        UIPasteboard.general.string = text
-        result = ActionResult(title: "复制诊断", ok: true, detail: "已复制 \(text.count) 字符，直接粘贴发送即可")
-    }
-
-    private func runFSEventsBump() {
-        guard !triggerBusy else { return }
-        let r = FSEventsTrigger.bump()
-        triggerLines = ["FSEvents 触发：" + r.1]
-        result = ActionResult(title: "触发 FSEvents", ok: r.0,
-                              detail: r.0 ? "已在 App 容器制造文件事件，过一会儿看心跳计数与 PID 是否变化" : r.1)
-        Task { await model.pollOnce() }
-    }
-
-    private func runIndexDrop() {
-        guard !triggerBusy else { return }
-        var names = [SystemTrigger.indexDropNotification]
-        for n in jobLaunchNames where !names.contains(n) { names.append(n) }
-        var lines: [String] = []
-        var allOK = true
-        for n in names {
-            let r = SystemTrigger.postNotification(n)
-            lines.append("notify_post \(n)：\(r.1)")
-            if r.0 != 0 { allOK = false }
-        }
-        if jobLaunchNames.isEmpty {
-            lines.append("（任务定义里没有解析到 LaunchEvents 名称，只发了 indexDrop）")
-        }
-        triggerLines = lines
-        result = ActionResult(title: "通知触发", ok: allOK,
-                              detail: allOK ? "已投递 \(names.count) 条 Darwin 通知，观察心跳计数是否变化" : "部分通知投递失败，详见诊断")
-        Task { await model.pollOnce() }
     }
 
     private func locationRow(_ loc: IndexLocation) -> some View {
@@ -880,18 +641,6 @@ struct InterveneView: View {
                     let alive = Intervention.processAlive(pid)
                     KeyValueRow(label: "存活探测", value: alive ? "运行中（kill 0 成功）" : "无响应",
                                 valueColor: alive ? Theme.green : Theme.amber)
-                    Button {
-                        pending = PendingIntervention(
-                            kind: .kill(pid),
-                            title: "向 PID \(pid) 发送 SIGTERM",
-                            message: "请求系统结束 fileindexerd，由 launchd 重新拉起后开始新一轮索引会话。若沙盒不允许信号，会返回 EPERM，不会产生副作用。",
-                            button: "发送 SIGTERM")
-                    } label: {
-                        actionLabel("重启索引进程（SIGTERM）", icon: "arrow.clockwise.circle.fill", color: Theme.red, enabled: true)
-                    }
-                    .buttonStyle(.plain)
-                    Text("App 沙盒通常会以 EPERM 拒绝跨进程信号，失败时会显示原因。")
-                        .font(.caption2).foregroundStyle(Theme.textFaint)
                 } else {
                     Text("心跳里没有 PID 字段，无法定位进程")
                         .font(.caption).foregroundStyle(Theme.textFaint)
@@ -1002,11 +751,6 @@ struct InterveneView: View {
     private func execute(_ p: PendingIntervention) {
         pending = nil
         switch p.kind {
-        case .kill(let pid):
-            let r = Intervention.sendSignal(pid, SIGTERM)
-            result = ActionResult(title: "重启索引进程", ok: r.0, detail: r.1)
-            Task { await model.pollOnce() }
-
         case .backup(let paths):
             let r = Intervention.bulkBackup(paths)
             if !r.created.isEmpty { sessionBackups.append(contentsOf: r.created) }

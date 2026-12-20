@@ -158,8 +158,6 @@ final class MonitorModel: ObservableObject {
     @Published var docAlerts: [RustAlert] = []
     @Published var pipeline: PipelineSummary? = nil
     @Published var rustVersion: String = RustCore.version
-    @Published var deleteBurstBusy = false
-    @Published var deleteBurstMessage: String? = nil
     @Published var history: [Heartbeat] = []
     @Published var events: [ChangeEvent] = []
     @Published var rates = Rates()
@@ -527,23 +525,6 @@ final class MonitorModel: ObservableObject {
                 lastDirTime = t
                 lastDirBytes = stat.totalBytes
                 dirStat = stat
-            }
-        }
-    }
-
-    /// Manual "start delete processing": write and remove a batch of temp files in the
-    /// app container (an indexed root) to make fileindexerd process a burst of delete events.
-    func triggerDeleteBurst() {
-        guard !deleteBurstBusy else { return }
-        deleteBurstBusy = true
-        deleteBurstMessage = "正在写入并删除临时文件……"
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let r = DeleteBurst.run(count: 64)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.deleteBurstBusy = false
-                self.deleteBurstMessage = (r.ok ? "✓ " : "✗ ") + r.detail
-                Task { await self.pollOnce() }
             }
         }
     }
