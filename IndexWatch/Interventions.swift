@@ -127,6 +127,51 @@ enum Intervention {
         return (false, "删除失败 \(errText(errno))")
     }
 
+    // MARK: info / bulk
+
+    struct PathInfo: Sendable {
+        let exists: Bool
+        let isDir: Bool
+        let size: Double
+        let mtime: Date?
+    }
+
+    static func info(_ path: String) -> PathInfo {
+        var st = stat()
+        guard lstat(path, &st) == 0 else {
+            return PathInfo(exists: false, isDir: false, size: 0, mtime: nil)
+        }
+        let isDir = fileType(st.st_mode) == mode_t(S_IFDIR)
+        let mt = Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec))
+        return PathInfo(exists: true, isDir: isDir, size: isDir ? 0 : Double(st.st_size), mtime: mt)
+    }
+
+    static func bulkBackup(_ paths: [String]) -> (ok: Int, failures: [String], created: [String]) {
+        var ok = 0
+        var failures: [String] = []
+        var created: [String] = []
+        for p in paths {
+            let newPath = backupName(for: p)
+            if rename(p, newPath) == 0 {
+                ok += 1
+                created.append(newPath)
+            } else {
+                failures.append("\((p as NSString).lastPathComponent)：重命名失败 \(errText(errno))")
+            }
+        }
+        return (ok, failures, created)
+    }
+
+    static func bulkDelete(_ paths: [String]) -> (ok: Int, failures: [String]) {
+        var ok = 0
+        var failures: [String] = []
+        for p in paths {
+            let r = deleteFile(p)
+            if r.0 { ok += 1 } else { failures.append("\((p as NSString).lastPathComponent)：\(r.1)") }
+        }
+        return (ok, failures)
+    }
+
     // MARK: process
 
     static func processAlive(_ pid: Int32) -> Bool {
