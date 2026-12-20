@@ -194,3 +194,39 @@ enum Intervention {
         return (false, "kill 失败 \(errText(e))")
     }
 }
+
+
+/// LaunchEvents of com.apple.fileindexerd watch FSEvents under
+/// /private/var/mobile/Containers/Data/Application and .../Shared/AppGroup.
+/// Writing and removing a temp file in the app's own container (which lives under
+/// Containers/Data/Application) produces such an event; launchd uses these events to
+/// launch the daemon when it is not running (EnablePressuredExit / Adaptive).
+enum FSEventsTrigger {
+    static func bump() -> (Bool, String) {
+        let fm = FileManager.default
+        guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return (false, "没有 Documents 目录")
+        }
+        var lines: [String] = []
+        let stamp = Int(Date().timeIntervalSince1970)
+        do {
+            let f1 = docs.appendingPathComponent(".indexwatch-bump-\(stamp)")
+            try Data("bump".utf8).write(to: f1, options: .atomic)
+            try fm.removeItem(at: f1)
+            lines.append("Documents 写入并删除 .indexwatch-bump-\(stamp)")
+
+            let dir = docs.appendingPathComponent("indexwatch-bump", isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let f2 = dir.appendingPathComponent("bump.tmp")
+            try Data("bump".utf8).write(to: f2, options: .atomic)
+            try fm.removeItem(at: f2)
+            try? fm.removeItem(at: dir)
+            lines.append("子目录写入并删除 indexwatch-bump/bump.tmp")
+            lines.append("容器路径位于 /private/var/mobile/Containers/Data/Application，命中 fileindexerd 的 LaunchEvent 路径")
+            return (true, lines.joined(separator: "；"))
+        } catch {
+            lines.append("失败：\(error.localizedDescription)")
+            return (false, lines.joined(separator: "；"))
+        }
+    }
+}

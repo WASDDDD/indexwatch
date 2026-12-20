@@ -323,7 +323,15 @@ struct InterveneView: View {
                 .buttonStyle(.plain)
                 .disabled(triggerBusy)
 
-                Text("通知按钮会发 Darwin 通知 com.apple.fileIndexer.indexDrop，并把 launchd 任务定义里 LaunchEvents 解析到的通知名一并投递（见下方「launchd 任务定义」卡片），是否被系统监听取决于版本。XPC 失败时诊断里会给出原始错误。")
+                Button {
+                    runFSEventsBump()
+                } label: {
+                    actionLabel("触发 FSEvents（写入并删除 App 容器临时文件）", icon: "waveform.path", color: Theme.green, enabled: !triggerBusy)
+                }
+                .buttonStyle(.plain)
+                .disabled(triggerBusy)
+
+                Text("任务定义显示 fileindexerd 的 LaunchEvents 只有 FSEvents（Containers/Shared/AppGroup、Containers/Data/Application）和系统 BGTask（auto-trash），没有 notifyd 通知名，所以上面那几个 LaunchEvents 名字只能当事件流名看。XPC 已被沙盒拒绝（4099）。FSEvents 按钮在 App 自己的容器（位于 Containers/Data/Application 下）写入并删除临时文件，产生 LaunchEvent 路径上的文件事件：守护进程若因内存压力退出，launchd 会按 LaunchEvents 把它拉起并开始扫描；若在运行，则收到一次文件事件。")
                     .font(.caption2).foregroundStyle(Theme.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -424,6 +432,15 @@ struct InterveneView: View {
                                   detail: report.ok ? "系统已接受请求，接着看心跳里的队列与合并计数是否变化" : "未能触发，详见下方诊断")
             Task { await model.pollOnce() }
         }
+    }
+
+    private func runFSEventsBump() {
+        guard !triggerBusy else { return }
+        let r = FSEventsTrigger.bump()
+        triggerLines = ["FSEvents 触发：" + r.1]
+        result = ActionResult(title: "触发 FSEvents", ok: r.0,
+                              detail: r.0 ? "已在 App 容器制造文件事件，过一会儿看心跳计数与 PID 是否变化" : r.1)
+        Task { await model.pollOnce() }
     }
 
     private func runIndexDrop() {
