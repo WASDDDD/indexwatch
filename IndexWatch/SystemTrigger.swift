@@ -36,14 +36,27 @@ enum SystemTrigger {
 
     static let indexDropNotification = "com.apple.fileIndexer.indexDrop"
 
-    static func discover() -> (services: [String], notes: [String], job: [String]) {
+    static func discover() -> (services: [String], notes: [String], job: [String], launchNames: [String]) {
         let d = Shim.dict(fi_discover_services())
         let found = (d["services"] as? [Any])?.compactMap { $0 as? String } ?? []
         let notes = (d["notes"] as? [Any])?.compactMap { $0 as? String } ?? []
         let job = (d["job"] as? [Any])?.compactMap { $0 as? String } ?? []
+        let launch = (d["launch_events"] as? [Any])?.compactMap { $0 as? String } ?? []
         var out: [String] = []
         for s in found + candidateServices where !out.contains(s) { out.append(s) }
-        return (out, notes, job)
+        return (out, notes, job, launch)
+    }
+
+    /// Task definition (job lines) and LaunchEvents notification / event names.
+    static func jobInfo() -> (job: [String], launchNames: [String]) {
+        let d = discover()
+        return (d.job, d.launchNames)
+    }
+
+    private static func dedupeAdjacent(_ lines: [String]) -> [String] {
+        var out: [String] = []
+        for l in lines where out.last != l { out.append(l) }
+        return out
     }
 
     static func probe(_ service: String, timeout: Double = 1.5) -> FIProbe {
@@ -82,9 +95,8 @@ enum SystemTrigger {
         let d = discover()
         let services = d.services
         for n in d.notes { lines.append("· " + n) }
-        if !d.job.isEmpty {
-            lines.append("任务定义：")
-            for j in d.job.prefix(24) { lines.append("  " + j) }
+        if !d.launchNames.isEmpty {
+            lines.append("LaunchEvents 名称：" + d.launchNames.joined(separator: "、"))
         }
         lines.append("候选服务：" + services.joined(separator: "、"))
 
@@ -102,8 +114,8 @@ enum SystemTrigger {
             }
         }
         guard let p = hit else {
-            lines.append("没有服务响应。错误文本里 NSCocoaErrorDomain 4097 / 沙盒相关字样表示 mach-lookup 被拒绝，此时 App 内无法直连该守护进程。")
-            return FITriggerReport(ok: false, lines: lines)
+            lines.append("没有服务响应。NSCocoaErrorDomain 4099 / 4097「无法与帮助程序通信」表示连接被立即作废，通常是 App 沙盒拒绝 mach-lookup，此时 App 内无法直连该守护进程。")
+            return FITriggerReport(ok: false, lines: dedupeAdjacent(lines))
         }
 
         var allOK = true
@@ -129,6 +141,6 @@ enum SystemTrigger {
             let st = trigger(p.service, api: "26", action: "status", rootID: nil)
             if st.ok { lines.append("  " + statusText(st.value)) }
         }
-        return FITriggerReport(ok: allOK, lines: lines)
+        return FITriggerReport(ok: allOK, lines: dedupeAdjacent(lines))
     }
 }

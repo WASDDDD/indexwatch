@@ -37,6 +37,9 @@ struct InterveneView: View {
     @State private var indexLoading = false
     @State private var triggerBusy = false
     @State private var triggerLines: [String] = []
+    @State private var jobLines: [String] = []
+    @State private var jobLaunchNames: [String] = []
+    @State private var jobLoading = false
 
     // backlog mode
     @State private var harvest: HarvestResult? = nil
@@ -97,13 +100,13 @@ struct InterveneView: View {
             .toolbarBackground(Theme.bg, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .onAppear {
-                if model.accessReady { refreshIndex() }
+                if model.accessReady { refreshIndex(); refreshJobInfo() }
             }
             .onChange(of: model.accessReady) { _, ready in
-                if ready { refreshIndex() }
+                if ready { refreshIndex(); refreshJobInfo() }
             }
             .onChange(of: mode) { _, m in
-                if m == .index { refreshIndex() }
+                if m == .index { refreshIndex(); refreshJobInfo() }
                 if m == .backlog && harvest == nil && !harvesting { startHarvest() }
             }
             .onChange(of: model.selectedPath) { _, _ in
@@ -169,6 +172,7 @@ struct InterveneView: View {
 
     @ViewBuilder private var indexContent: some View {
         triggerCard
+        jobCard
         if !triggerLines.isEmpty { triggerReportCard }
         Card {
             VStack(alignment: .leading, spacing: 10) {
@@ -314,15 +318,68 @@ struct InterveneView: View {
                 Button {
                     runIndexDrop()
                 } label: {
-                    actionLabel("丢弃索引状态（indexDrop 通知）", icon: "bolt.circle.fill", color: Theme.amber, enabled: !triggerBusy)
+                    actionLabel("发送触发通知（indexDrop + LaunchEvents）", icon: "bolt.circle.fill", color: Theme.amber, enabled: !triggerBusy)
                 }
                 .buttonStyle(.plain)
                 .disabled(triggerBusy)
 
-                Text("「丢弃索引状态」只发一条 Darwin 通知 com.apple.fileIndexer.indexDrop（取自 fileindexerd 二进制字符串），是否被系统监听取决于版本。两个 XPC 按钮每次都会给出探测与调用结果。")
+                Text("通知按钮会发 Darwin 通知 com.apple.fileIndexer.indexDrop，并把 launchd 任务定义里 LaunchEvents 解析到的通知名一并投递（见下方「launchd 任务定义」卡片），是否被系统监听取决于版本。XPC 失败时诊断里会给出原始错误。")
                     .font(.caption2).foregroundStyle(Theme.textFaint)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private var jobCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    SectionHeader(title: "launchd 任务定义", subtitle: "com.apple.fileindexerd")
+                    Button {
+                        refreshJobInfo()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(jobLoading)
+                }
+                if jobLines.isEmpty {
+                    Text(jobLoading ? "读取中…" : "没有读到任务定义（launchd plist 不可读）")
+                        .font(.caption).foregroundStyle(Theme.textFaint)
+                } else {
+                    ForEach(jobLines.indices, id: \.self) { i in
+                        Text(jobLines[i])
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Theme.textDim)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                }
+                if !jobLaunchNames.isEmpty {
+                    Text("LaunchEvents 名称")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.top, 2)
+                    ForEach(jobLaunchNames, id: \.self) { n in
+                        Text(n)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Theme.amber)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshJobInfo() {
+        guard model.accessReady, !jobLoading else { return }
+        jobLoading = true
+        Task {
+            let info = await Shim.async { SystemTrigger.jobInfo() }
+            jobLines = info.job
+            jobLaunchNames = info.launchNames
+            jobLoading = false
         }
     }
 
@@ -371,9 +428,21 @@ struct InterveneView: View {
 
     private func runIndexDrop() {
         guard !triggerBusy else { return }
-        let r = SystemTrigger.postNotification(SystemTrigger.indexDropNotification)
-        triggerLines = ["notify_post \(SystemTrigger.indexDropNotification)：\(r.1)"]
-        result = ActionResult(title: "indexDrop 通知", ok: r.0 == 0, detail: r.1)
+        var names = [SystemTrigger.indexDropNotification]
+        for n in jobLaunchNames where !names.contains(n) { names.append(n) }
+        var lines: [String] = []
+        var allOK = true
+        for n in names {
+            let r = SystemTrigger.postNotification(n)
+            lines.append("notify_post \(n)：\(r.1)")
+            if r.0 != 0 { allOK = false }
+        }
+        if jobLaunchNames.isEmpty {
+            lines.append("（任务定义里没有解析到 LaunchEvents 名称，只发了 indexDrop）")
+        }
+        triggerLines = lines
+        result = ActionResult(title: "通知触发", ok: allOK,
+                              detail: allOK ? "已投递 \(names.count) 条 Darwin 通知，观察心跳计数是否变化" : "部分通知投递失败，详见诊断")
         Task { await model.pollOnce() }
     }
 

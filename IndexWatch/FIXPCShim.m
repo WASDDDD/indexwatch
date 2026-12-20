@@ -129,8 +129,24 @@ static NSString *FIDescribeValue(id v, int depth) {
     return [v description] ?: @"?";
 }
 
+static void FICollectNames(id v, NSMutableArray *out, int depth) {
+    if (depth > 6) return;
+    if ([v isKindOfClass:[NSDictionary class]]) {
+        for (id k in (NSDictionary *)v) {
+            if ([k isKindOfClass:[NSString class]] && [(NSString *)k rangeOfString:@"."].location != NSNotFound) {
+                [out addObject:k];
+            }
+            FICollectNames([(NSDictionary *)v objectForKey:k], out, depth + 1);
+        }
+    } else if ([v isKindOfClass:[NSArray class]]) {
+        for (id x in (NSArray *)v) FICollectNames(x, out, depth + 1);
+    } else if ([v isKindOfClass:[NSString class]] && [(NSString *)v rangeOfString:@"com.apple"].location != NSNotFound) {
+        [out addObject:v];
+    }
+}
+
 static void FICollectJob(id obj, NSMutableArray *services, NSMutableArray *labels,
-                         NSMutableArray *jobLines, int depth) {
+                         NSMutableArray *jobLines, NSMutableArray *launchNames, int depth) {
     if (depth > 8) return;
     if ([obj isKindOfClass:[NSDictionary class]]) {
         NSDictionary *d = (NSDictionary *)obj;
@@ -172,10 +188,11 @@ static void FICollectJob(id obj, NSMutableArray *services, NSMutableArray *label
                     [jobLines addObject:[NSString stringWithFormat:@"MachServices: %@", [names componentsJoinedByString:@", "]]];
                 }
             }
+            if (d[@"LaunchEvents"]) FICollectNames(d[@"LaunchEvents"], launchNames, 0);
         }
-        for (id v in [d allValues]) FICollectJob(v, services, labels, jobLines, depth + 1);
+        for (id v in [d allValues]) FICollectJob(v, services, labels, jobLines, launchNames, depth + 1);
     } else if ([obj isKindOfClass:[NSArray class]]) {
-        for (id v in (NSArray *)obj) FICollectJob(v, services, labels, jobLines, depth + 1);
+        for (id v in (NSArray *)obj) FICollectJob(v, services, labels, jobLines, launchNames, depth + 1);
     }
 }
 
@@ -188,6 +205,7 @@ NSDictionary *fi_discover_services(void) {
     NSMutableArray *labels = [NSMutableArray array];
     NSMutableArray *notes = [NSMutableArray array];
     NSMutableArray *jobLines = [NSMutableArray array];
+    NSMutableArray *launchNames = [NSMutableArray array];
     for (NSString *p in paths) {
         NSError *err = nil;
         NSData *data = [NSData dataWithContentsOfFile:p options:0 error:&err];
@@ -204,15 +222,16 @@ NSDictionary *fi_discover_services(void) {
             continue;
         }
         NSUInteger before = services.count;
-        FICollectJob(plist, services, labels, jobLines, 0);
+        FICollectJob(plist, services, labels, jobLines, launchNames, 0);
         [notes addObject:[NSString stringWithFormat:@"%@ 已读 %lu 字节，匹配到 %lu 个 MachService",
                           p, (unsigned long)data.length, (unsigned long)(services.count - before)]];
     }
     NSArray *uniq = [[[NSOrderedSet alloc] initWithArray:services] array];
     NSArray *uniqLabels = [[[NSOrderedSet alloc] initWithArray:labels] array];
     NSArray *uniqJob = [[[NSOrderedSet alloc] initWithArray:jobLines] array];
+    NSArray *uniqLaunch = [[[NSOrderedSet alloc] initWithArray:launchNames] array];
     return @{ @"services": uniq ?: @[], @"labels": uniqLabels ?: @[],
-              @"notes": notes, @"job": uniqJob ?: @[] };
+              @"notes": notes, @"job": uniqJob ?: @[], @"launch_events": uniqLaunch ?: @[] };
 }
 
 #pragma mark - probe
