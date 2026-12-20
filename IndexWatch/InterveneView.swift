@@ -99,6 +99,15 @@ struct InterveneView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Theme.bg, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        copyDiagnostics()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                }
+            }
             .onAppear {
                 if model.accessReady { refreshIndex(); refreshJobInfo() }
             }
@@ -344,6 +353,13 @@ struct InterveneView: View {
                 HStack {
                     SectionHeader(title: "launchd 任务定义", subtitle: "com.apple.fileindexerd")
                     Button {
+                        copyDiagnostics()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
                         refreshJobInfo()
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -396,6 +412,11 @@ struct InterveneView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     SectionHeader(title: "触发诊断", subtitle: triggerBusy ? "执行中…" : "最近一次")
+                    Button("复制") {
+                        copyDiagnostics()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
                     Button("清空") {
                         triggerLines = []
                     }
@@ -432,6 +453,39 @@ struct InterveneView: View {
                                   detail: report.ok ? "系统已接受请求，接着看心跳里的队列与合并计数是否变化" : "未能触发，详见下方诊断")
             Task { await model.pollOnce() }
         }
+    }
+
+    private func buildDiagnosticText() -> String {
+        var out: [String] = []
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        out.append("=== IndexWatch 诊断 \(f.string(from: Date())) ===")
+        out.append("Rust 核心 \(model.rustVersion) · 接入 \(model.accessReady ? "ready" : "not ready") · 文件 \(model.selectedPath)")
+        out.append("")
+        out.append("--- launchd 任务定义 (com.apple.fileindexerd) ---")
+        if jobLines.isEmpty {
+            out.append("(未读取)")
+        } else {
+            out.append(contentsOf: jobLines)
+        }
+        if !jobLaunchNames.isEmpty {
+            out.append("--- LaunchEvents 名称 ---")
+            out.append(contentsOf: jobLaunchNames)
+        }
+        out.append("")
+        out.append("--- 触发诊断 ---")
+        if triggerLines.isEmpty {
+            out.append("(尚无)")
+        } else {
+            out.append(contentsOf: triggerLines)
+        }
+        return out.joined(separator: "\n")
+    }
+
+    private func copyDiagnostics() {
+        let text = buildDiagnosticText()
+        UIPasteboard.general.string = text
+        result = ActionResult(title: "复制诊断", ok: true, detail: "已复制 \(text.count) 字符，直接粘贴发送即可")
     }
 
     private func runFSEventsBump() {

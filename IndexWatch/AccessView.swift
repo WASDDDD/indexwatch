@@ -3,6 +3,7 @@ import UIKit
 
 struct AccessView: View {
     @EnvironmentObject var model: MonitorModel
+    @State private var copiedNote: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -25,6 +26,15 @@ struct AccessView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Theme.bg, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        copyAccessLog()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                }
+            }
         }
     }
 
@@ -62,6 +72,11 @@ struct AccessView: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if let note = copiedNote {
+                    Text(note)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.green)
                 }
                 HStack(spacing: 10) {
                     Button {
@@ -231,4 +246,28 @@ struct AccessView: View {
             }
         }
     }
+
+    private func copyAccessLog() {
+        var out: [String] = []
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        out.append("=== IndexWatch 接入诊断 \(f.string(from: Date())) ===")
+        out.append("Rust 核心 \(model.rustVersion) · 接入 \(model.accessReady ? "ready" : "not ready")")
+        out.append("授权目标 \(AccessManager.libraryPath)")
+        out.append("当前心跳 \(model.selectedPath)（\(model.fileExists ? "存在" : "缺失")，\(Fmt.bytes(Double(model.fileSize)))）")
+        out.append("候选 \(model.candidates.count) 个：\(model.discoveryNote)")
+        out.append("")
+        out.append("--- 接入步骤 ---")
+        if model.accessSteps.isEmpty { out.append("(尚无)") }
+        for st in model.accessSteps {
+            out.append("\(st.ok ? "OK " : "ERR") \(st.title)：\(st.detail)")
+        }
+        out.append("")
+        out.append("--- hotd0g 日志 ---")
+        out.append(contentsOf: model.shimLog)
+        let text = out.joined(separator: "\n")
+        UIPasteboard.general.string = text
+        copiedNote = "已复制 \(text.count) 字符"
+    }
+
 }
