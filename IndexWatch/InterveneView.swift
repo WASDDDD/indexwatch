@@ -419,7 +419,7 @@ struct InterveneView: View {
                             valueColor: h.existing.isEmpty ? .white : Theme.amber)
                 KeyValueRow(label: "可删除文件", value: "\(Fmt.grouped(Double(h.existingFiles.count))) 个",
                             valueColor: h.existingFiles.isEmpty ? .white : Theme.amber)
-                for n in h.notes.prefix(3) {
+                ForEach(Array(h.notes.prefix(3)), id: \.self) { n in
                     Text(n).font(.caption2).foregroundStyle(Theme.textFaint)
                 }
             }
