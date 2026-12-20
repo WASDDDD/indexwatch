@@ -35,6 +35,8 @@ struct IndexWatchApp: App {
 }
 
 struct RootView: View {
+    @EnvironmentObject private var model: MonitorModel
+
     var body: some View {
         TabView {
             MonitorView()
@@ -44,5 +46,6 @@ struct RootView: View {
             AccessView()
                 .tabItem { Label("接入", systemImage: "wrench.and.screwdriver") }
         }
+        .onAppear { model.start() }
     }
 }

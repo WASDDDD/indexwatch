@@ -43,16 +43,20 @@ struct SectionHeader: View {
 }
 
 enum Fmt {
+    private static let decimalFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = ","
+        f.usesGroupingSeparator = true
+        return f
+    }()
+
     static func grouped(_ n: Double, digits: Int = 0) -> String {
         let neg = n < 0
         let v = abs(n)
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.groupingSeparator = ","
-        formatter.usesGroupingSeparator = true
-        formatter.maximumFractionDigits = digits
-        formatter.minimumFractionDigits = digits
-        let s = formatter.string(from: NSNumber(value: v)) ?? String(format: "%.\(digits)f", v)
+        decimalFormatter.maximumFractionDigits = digits
+        decimalFormatter.minimumFractionDigits = digits
+        let s = decimalFormatter.string(from: NSNumber(value: v)) ?? String(format: "%.\(digits)f", v)
         return neg ? "-" + s : s
     }
 

@@ -227,8 +227,10 @@ final class MonitorModel: ObservableObject {
         if !didBootstrapOnce {
             didBootstrapOnce = true
             bootstrap()
-        } else if accessReady && pollTask == nil {
-            startPolling()
+        } else if accessReady {
+            if pollTask == nil { startPolling() }
+        } else if !bootstrapping {
+            bootstrap()
         }
     }
 
